@@ -34,7 +34,10 @@ checks fail.
    (`sprite-env connectors find github` → `gateway_base_url`). The GitHub
    token never enters the Sprite. An order is an exact line in the issue,
    `rewind: break-site` or `rewind: safe-edit` — anything else is ignored,
-   the agent never guesses. The verdict comment doubles as the dedup
+   the agent never guesses. And only the owner may order: the repo is
+   public, so an order counts only from the repo owner's login or a
+   trusted `author_association` (OWNER/MEMBER/COLLABORATOR); a stranger's
+   `rewind: break-site` issue is ignored, silently, every poll. The verdict comment doubles as the dedup
    record: a restore reverts the local ledger, but it cannot revert
    GitHub, so a rewound job is never re-run because the disk forgot it.
    If the comments cannot be read, dedup is unverified and the order

@@ -352,10 +352,27 @@ def already_reported(repo, issue):
     return any("Rewind job `" in (c.get("body") or "") for c in comments)
 
 
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
+def trusted_order(issue, repo):
+    """A personal agent takes orders from its owner, not from the whole
+    internet: the repo is public, so anyone can open an issue carrying
+    `rewind: break-site`. Only the repo owner (by login) or a trusted
+    author_association may order a job. Missing identity data fails
+    closed — an unverifiable order is not an order."""
+    if issue.get("author_association") in TRUSTED_ASSOCIATIONS:
+        return True
+    login = ((issue.get("user") or {}).get("login") or "").lower()
+    owner = (repo or "").split("/", 1)[0].lower()
+    return bool(login) and login == owner
+
+
 def poll_issues(repo):
-    """One intake pass: open issues carrying a `rewind: <job>` order are
-    run (checkpoint -> job -> checks -> keep/rewind) and reported back on
-    the same issue through the connector. Returns per-issue results."""
+    """One intake pass: open issues carrying a `rewind: <job>` order from
+    a trusted author are run (checkpoint -> job -> checks -> keep/rewind)
+    and reported back on the same issue through the connector. Returns
+    per-issue results."""
     issues = github_get_json(f"/repos/{repo}/issues?state=open&per_page=50")
     if not isinstance(issues, list):
         log("poll_failed", repo=repo)
@@ -368,6 +385,15 @@ def poll_issues(repo):
         if not name:
             continue
         number = issue["number"]
+        if not trusted_order(issue, repo):
+            # Stranger's order: never run it, and never comment either —
+            # a reply would repeat every poll and invite more. The local
+            # ledger entry is the only trace.
+            log("issue_skipped_unauthorized", repo=repo, issue=number,
+                job=name,
+                author=(issue.get("user") or {}).get("login"),
+                association=issue.get("author_association"))
+            continue
         reported = already_reported(repo, number)
         if reported:
             log("issue_skipped_done", repo=repo, issue=number, job=name)

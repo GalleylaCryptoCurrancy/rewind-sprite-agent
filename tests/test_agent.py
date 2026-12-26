@@ -53,7 +53,8 @@ def run():
     real_get, real_comment = agent.github_get_json, agent.github_comment
     agent.github_comment = lambda repo, issue, body: comments.append(body) or True
     agent.github_get_json = lambda path: (
-        [{"number": 7, "title": "rewind: break-site", "body": ""},
+        [{"number": 7, "title": "rewind: break-site", "body": "",
+          "author_association": "OWNER"},
          {"number": 8, "title": "just chatting", "body": ""},
          {"number": 9, "title": "rewind: safe-edit", "body": "",
           "pull_request": {}}]
@@ -137,12 +138,41 @@ def run():
     real_get, real_comment = agent.github_get_json, agent.github_comment
     agent.github_comment = lambda repo, issue, body: True
     agent.github_get_json = lambda path: (
-        [{"number": 11, "title": "rewind: break-site", "body": ""}]
+        [{"number": 11, "title": "rewind: break-site", "body": "",
+          "author_association": "OWNER"}]
         if "/issues?" in path else None)
     try:
         assert agent.poll_issues("owner/repo") == []
     finally:
         agent.github_get_json, agent.github_comment = real_get, real_comment
+    assert (agent.SITE / "index.html").read_bytes() == before
+
+    # Owner-only orders: the repo is public, so a stranger can open an
+    # issue saying `rewind: break-site`. It must not run, must not be
+    # commented on (a reply repeats every poll), and identity data that
+    # is missing fails closed. The owner's own login is trusted even
+    # without an association field.
+    assert agent.trusted_order({"author_association": "OWNER"}, "owner/repo")
+    assert agent.trusted_order({"user": {"login": "Owner"}}, "owner/repo")
+    assert not agent.trusted_order({"author_association": "NONE",
+                                    "user": {"login": "stranger"}},
+                                   "owner/repo")
+    assert not agent.trusted_order({}, "owner/repo")
+    before = (agent.SITE / "index.html").read_bytes()
+    stranger_comments = []
+    real_get, real_comment = agent.github_get_json, agent.github_comment
+    agent.github_comment = lambda repo, issue, body: \
+        stranger_comments.append(body) or True
+    agent.github_get_json = lambda path: (
+        [{"number": 12, "title": "rewind: break-site", "body": "",
+          "author_association": "NONE", "user": {"login": "stranger"}},
+         {"number": 14, "title": "rewind: break-site", "body": ""}]
+        if "/issues?" in path else [])
+    try:
+        assert agent.poll_issues("owner/repo") == []
+    finally:
+        agent.github_get_json, agent.github_comment = real_get, real_comment
+    assert stranger_comments == [], stranger_comments
     assert (agent.SITE / "index.html").read_bytes() == before
 
     # Restore failure is reported, never silent and never fatal: if the
