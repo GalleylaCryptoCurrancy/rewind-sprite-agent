@@ -20,6 +20,7 @@ def main():
     agent.ROOT = sandbox
     agent.SITE = sandbox / "site"
     agent.LEDGER = sandbox / "ledger.jsonl"
+    agent.PENDING = sandbox / "pending.json"
     agent.SNAPSHOTS = sandbox / "snapshots"
     try:
         run()
@@ -244,8 +245,39 @@ def run():
     finally:
         agent.github_get_json = real_get
 
+    # Proof comment fails, restore succeeds: no verdict on GitHub and
+    # (on a Sprite) the ledger reverts with the disk, so naive dedup
+    # would re-run the job every poll forever. The pre-checkpoint
+    # pending marker survives: the next poll reports the attempt once
+    # and does not re-run it — checkpoint count must not move.
+    real_comment, real_get = agent.github_comment, agent.github_get_json
+    agent.github_comment = lambda repo, issue, body: False
+    try:
+        unproven = agent.do_job("break-site", agent.job_break_site,
+                                repo="owner/repo", issue=15)
+    finally:
+        agent.github_comment = real_comment
+    assert unproven["restored"] is True and unproven["healthy_after"] is True
+    assert agent.read_pending()["issue"] == 15, agent.read_pending()
+    checkpoints_before = agent.stats()["checkpoints"]
+    late_verdicts = []
+    agent.github_comment = lambda repo, issue, body: \
+        late_verdicts.append(body) or True
+    agent.github_get_json = lambda path: (
+        [{"number": 15, "title": "rewind: break-site", "body": "",
+          "author_association": "OWNER"}]
+        if "/issues?" in path else [])
+    try:
+        assert agent.poll_issues("owner/repo") == []
+    finally:
+        agent.github_get_json, agent.github_comment = real_get, real_comment
+    assert len(late_verdicts) == 1 and "will NOT be re-run" in late_verdicts[0]
+    assert agent.read_pending() is None
+    assert agent.stats()["checkpoints"] == checkpoints_before
+    assert agent.run_checks()[0] is True
+
     s = agent.stats()
-    assert s["checkpoints"] == 7 and s["jobs_kept"] == 2 and s["rollbacks"] == 4, s
+    assert s["checkpoints"] == 8 and s["jobs_kept"] == 2 and s["rollbacks"] == 5, s
     assert s["restore_failures"] == 1, s
     assert s["healthy"] is True, s
     assert s["last_rewind_seconds"] is not None and s["last_rewind_seconds"] >= 0, s

@@ -29,6 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SITE = ROOT / "site"
 LEDGER = ROOT / "ledger.jsonl"
+PENDING = ROOT / "pending.json"
 SNAPSHOTS = ROOT / "snapshots"
 REQUIRED_MARKER = "REWIND-OK"
 BANNED = ("TODO-BROKEN", "lorem ipsum dolor sit amet, consectetur")
@@ -206,6 +207,43 @@ def github_comment(repo, issue, body):
     return ok
 
 
+def write_pending(name, repo, issue):
+    """Intent record written BEFORE the checkpoint, so the checkpoint
+    itself carries it. If the verdict comment cannot be posted and a
+    Sprite restore then reverts the ledger, this marker is what comes
+    back with the disk: proof the job was already attempted, so the
+    next poll reports it instead of re-running it forever."""
+    if not repo or not issue:
+        return
+    try:
+        PENDING.write_text(json.dumps(
+            {"job": name, "repo": repo, "issue": issue, "ts": now()}))
+    except Exception as exc:
+        log("pending_write_failed", repo=repo, issue=issue, error=str(exc))
+
+
+def read_pending():
+    try:
+        data = json.loads(PENDING.read_text())
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def clear_pending(repo, issue):
+    if not repo or not issue:
+        return
+    pending = read_pending()
+    if pending is None:
+        return
+    if pending.get("repo") != repo or pending.get("issue") != issue:
+        return
+    try:
+        PENDING.unlink()
+    except Exception:
+        pass
+
+
 # ----------------------------------------------------------------------- jobs
 # One risky job at a time, ever: the dashboard buttons and the autonomous
 # issue poll run in different threads, and two jobs racing would checkpoint
@@ -222,6 +260,7 @@ def _do_job(name, mutate, repo=None, issue=None):
     """The whole agent in one function: checkpoint -> risky work ->
     deterministic checks -> keep it, or rewind and prove it."""
     started = time.time()
+    write_pending(name, repo, issue)
     cid = checkpoint(f"before job: {name}")
     if cid is None:
         # No safety net, no risky job. The site is untouched; say so on
@@ -231,6 +270,9 @@ def _do_job(name, mutate, repo=None, issue=None):
                        f"⛔ Rewind job `{name}` was NOT run: the pre-job "
                        f"checkpoint failed, so there was no safety net to "
                        f"rewind to. Nothing was changed.")
+        # Nothing ran and no restore is coming: if that verdict did not
+        # land, the order may safely be retried on the next poll.
+        clear_pending(repo, issue)
         ok_after, failures_after = run_checks()
         return {"job": name, "kept": False, "aborted": True,
                 "checkpoint": None, "restored": False,
@@ -250,15 +292,23 @@ def _do_job(name, mutate, repo=None, issue=None):
     elapsed = round(time.time() - started, 2)
     if ok:
         log("job_kept", name=name, checkpoint=cid, seconds=elapsed)
-        github_comment(repo, issue,
-                       f"✅ Rewind job `{name}` passed its checks and was kept. "
-                       f"Checkpoint `{cid}` remains as the safety net.")
+        if github_comment(repo, issue,
+                          f"✅ Rewind job `{name}` passed its checks and was kept. "
+                          f"Checkpoint `{cid}` remains as the safety net."):
+            clear_pending(repo, issue)
         return {"job": name, "kept": True, "checkpoint": cid, "seconds": elapsed}
     log("job_failed_checks", name=name, checkpoint=cid, failures=failures)
     # External proof BEFORE restore: a Sprite restore reverts this disk.
-    github_comment(repo, issue,
-                   f"⏪ Rewind job `{name}` failed deterministic checks "
-                   f"({'; '.join(failures)}). Rewinding to checkpoint `{cid}` now.")
+    # If the proof cannot be posted, the pre-checkpoint pending marker
+    # is the surviving record — the next poll must report the attempt,
+    # never re-run the job because the disk forgot it.
+    proof_ok = github_comment(
+        repo, issue,
+        f"⏪ Rewind job `{name}` failed deterministic checks "
+        f"({'; '.join(failures)}). Rewinding to checkpoint `{cid}` now.")
+    if repo and issue and not proof_ok:
+        log("proof_comment_failed", name=name, checkpoint=cid,
+            repo=repo, issue=issue)
     try:
         restored = restore(cid)
     except Exception as exc:  # restore() should not raise; belt and braces
@@ -282,13 +332,19 @@ def _do_job(name, mutate, repo=None, issue=None):
         # The proof comment said "rewinding now" — if that did not bring
         # the site back, the issue must hear that too, loudly. Silence
         # here would leave a broken site and a confident-looking record.
-        github_comment(repo, issue,
-                       f"⚠️ Rewind job `{name}`: restore of checkpoint "
-                       f"`{cid}` {'failed' if not restored else 'completed'} "
-                       f"but the site is still unhealthy "
-                       f"({'; '.join(failures_after) or 'checks failing'}). "
-                       f"Manual intervention needed — this was NOT a "
-                       f"successful rewind.")
+        if github_comment(repo, issue,
+                          f"⚠️ Rewind job `{name}`: restore of checkpoint "
+                          f"`{cid}` {'failed' if not restored else 'completed'} "
+                          f"but the site is still unhealthy "
+                          f"({'; '.join(failures_after) or 'checks failing'}). "
+                          f"Manual intervention needed — this was NOT a "
+                          f"successful rewind."):
+            proof_ok = True
+    if proof_ok:
+        # Verdict is durably on GitHub; the marker has done its job.
+        # (On a real Sprite the restore already reverted the disk to
+        # the marker state — the next poll clears it via the verdict.)
+        clear_pending(repo, issue)
     return {"job": name, "kept": False, "checkpoint": cid,
             "failures": failures, "restored": restored,
             "healthy_after": ok_after}
@@ -437,7 +493,29 @@ def poll_issues(repo):
             continue
         reported = already_reported(repo, number)
         if reported:
+            clear_pending(repo, number)
             log("issue_skipped_done", repo=repo, issue=number, job=name)
+            continue
+        pending = read_pending()
+        if (reported is False and pending and pending.get("repo") == repo
+                and pending.get("issue") == number):
+            # Attempted before, but no verdict ever landed (the proof
+            # comment failed, and a restore may have reverted the
+            # ledger). The pre-checkpoint marker survived — report the
+            # attempt honestly instead of re-running the job forever.
+            log("issue_attempted_unreported", repo=repo, issue=number,
+                job=pending.get("job"))
+            if github_comment(
+                    repo, number,
+                    f"⚠️ Rewind job `{pending.get('job')}` was attempted "
+                    f"at {pending.get('ts')}, but its verdict comment "
+                    f"could not be posted and a restore may have "
+                    f"reverted the local ledger, so the outcome is "
+                    f"unverified. Site health now: "
+                    f"{'healthy' if run_checks()[0] else 'UNHEALTHY'}. "
+                    f"The job will NOT be re-run automatically; open a "
+                    f"new issue to order it again."):
+                clear_pending(repo, number)
             continue
         if reported is None:
             # Dedup unverified (gateway down / comments unreadable):

@@ -45,7 +45,11 @@ checks fail.
    every comment page, not just the first hundred — a verdict buried
    past page one still counts, and any unreadable page fails closed. A
    verdict only counts from a trusted identity, so a stranger cannot
-   block the owner's order by commenting a fake verdict. And if a
+   block the owner's order by commenting a fake verdict. If the
+   verdict comment itself cannot be posted, a pending marker written
+   *before* the checkpoint survives the restore with the disk, so
+   the next poll reports the attempt as unverified instead of
+   re-running the job forever because the ledger forgot it. And if a
    restore itself fails, that is escalated on the same issue — the
    record never claims a rewind that did not happen, and the dashboard
    counts only restores that actually landed.
