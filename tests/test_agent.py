@@ -1,0 +1,75 @@
+"""A/B proof: safe job is kept, breaking job is rewound, site healthy after.
+
+Runs in a temp sandbox (site copied, ledger/snapshots redirected) so the
+test never pollutes the real dashboard numbers or the demo site.
+"""
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import agent
+
+
+def main():
+    sandbox = Path(tempfile.mkdtemp(prefix="rewind-test-"))
+    shutil.copytree(agent.SITE, sandbox / "site")
+    agent.ROOT = sandbox
+    agent.SITE = sandbox / "site"
+    agent.LEDGER = sandbox / "ledger.jsonl"
+    agent.SNAPSHOTS = sandbox / "snapshots"
+    try:
+        run()
+    finally:
+        shutil.rmtree(sandbox, ignore_errors=True)
+
+
+def run():
+    ok, failures = agent.run_checks()
+    assert ok, f"site should start healthy: {failures}"
+
+    safe = agent.do_job("safe-edit", agent.job_safe_edit)
+    assert safe["kept"] is True, safe
+
+    broken = agent.do_job("break-site", agent.job_break_site)
+    assert broken["kept"] is False, broken
+    assert broken["restored"] is True, broken
+    assert broken["healthy_after"] is True, broken
+    assert agent.REQUIRED_MARKER in (agent.SITE / "index.html").read_text()
+
+    # Issue intake: exact order line only, never a guess.
+    assert agent.parse_issue_command("rewind: break-site", "") == "break-site"
+    assert agent.parse_issue_command("please rewind: break-site", "") is None
+    assert agent.parse_issue_command("rewind: rm-rf", "") is None
+    assert agent.parse_issue_command("hello", "notes\nrewind: safe-edit\n") == "safe-edit"
+
+    # Poll: an issue order runs through the connector path and is reported
+    # back; a second poll does not re-run it (GitHub comment = dedup record,
+    # which survives a Sprite restore that reverts the local ledger).
+    comments = []
+    real_get, real_comment = agent.github_get_json, agent.github_comment
+    agent.github_comment = lambda repo, issue, body: comments.append(body) or True
+    agent.github_get_json = lambda path: (
+        [{"number": 7, "title": "rewind: break-site", "body": ""},
+         {"number": 8, "title": "just chatting", "body": ""},
+         {"number": 9, "title": "rewind: safe-edit", "body": "",
+          "pull_request": {}}]
+        if "/issues?" in path else [{"body": b} for b in comments])
+    try:
+        first = agent.poll_issues("owner/repo")
+        assert len(first) == 1 and first[0]["issue"] == 7, first
+        assert first[0]["kept"] is False and first[0]["healthy_after"] is True, first
+        assert comments and "Rewind job `break-site`" in comments[0], comments
+        assert agent.poll_issues("owner/repo") == []
+    finally:
+        agent.github_get_json, agent.github_comment = real_get, real_comment
+
+    s = agent.stats()
+    assert s["checkpoints"] == 3 and s["jobs_kept"] == 1 and s["rollbacks"] == 2, s
+    assert s["healthy"] is True, s
+    print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks", "healthy")})
+
+
+if __name__ == "__main__":
+    main()

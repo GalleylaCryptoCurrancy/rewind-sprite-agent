@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Rewind dashboard — stdlib only, serves on the Sprite's public URL."""
+import html
+import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import agent
+
+PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rewind — the agent that rewinds itself</title>
+<style>
+body{{font-family:ui-monospace,Menlo,monospace;background:#0b1020;color:#e8ecf8;
+margin:0;padding:2rem;max-width:900px;margin-inline:auto}}
+h1{{font-size:2.2rem}} .nums{{display:flex;gap:1rem;flex-wrap:wrap}}
+.num{{background:#161d38;border:1px solid #2b3766;border-radius:12px;padding:1rem 1.4rem}}
+.num b{{font-size:2rem;display:block}} button{{font:inherit;font-size:1.1rem;
+padding:.8rem 1.4rem;border-radius:10px;border:0;cursor:pointer;margin-right:.6rem}}
+.break{{background:#e5484d;color:#fff}} .safe{{background:#30a46c;color:#fff}}
+table{{width:100%;border-collapse:collapse;margin-top:1rem;font-size:.85rem}}
+td,th{{border-bottom:1px solid #2b3766;padding:.35rem;text-align:left}}
+.ok{{color:#46d68c}} .bad{{color:#ff7a7e}}
+</style></head><body>
+<h1>⏪ Rewind</h1>
+<p>My agent takes risky jobs on its own Sprite. It checkpoints itself first;
+if the result fails deterministic checks, it rewinds the whole machine.
+Judgment is code, not vibes.</p>
+<div class="nums">
+<div class="num"><b>{checkpoints}</b>checkpoints</div>
+<div class="num"><b>{jobs_kept}</b>jobs kept</div>
+<div class="num"><b>{rollbacks}</b>rollbacks</div>
+<div class="num"><b class="{health_class}">{health}</b>site health</div>
+</div>
+<p>
+<form method="post" action="/job/break-site" style="display:inline">
+<button class="break">💥 Break my site (agent must rewind)</button></form>
+<form method="post" action="/job/safe-edit" style="display:inline">
+<button class="safe">✅ Safe edit (no rollback)</button></form>
+</p>
+<p><a href="/site" style="color:#8ab4ff">See the site the agent maintains →</a></p>
+<h2>Checkpoint ledger</h2>
+<table><tr><th>time (UTC)</th><th>event</th><th>detail</th></tr>{rows}</table>
+</body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, body, ctype="text/html; charset=utf-8", code=200):
+        data = body.encode() if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/site":
+            index = agent.SITE / "index.html"
+            self._send(index.read_bytes() if index.exists() else b"gone",
+                       code=200 if index.exists() else 500)
+        elif self.path == "/stats.json":
+            self._send(json.dumps(agent.stats()), "application/json")
+        elif self.path in ("/", "/index.html"):
+            s = agent.stats()
+            rows = "".join(
+                f"<tr><td>{html.escape(e['ts'])}</td><td>{html.escape(e['event'])}</td>"
+                f"<td>{html.escape(json.dumps({k: v for k, v in e.items() if k not in ('ts', 'event')}))}</td></tr>"
+                for e in reversed(s["entries"]))
+            self._send(PAGE.format(
+                checkpoints=s["checkpoints"], jobs_kept=s["jobs_kept"],
+                rollbacks=s["rollbacks"],
+                health="ALIVE" if s["healthy"] else "BROKEN",
+                health_class="ok" if s["healthy"] else "bad", rows=rows))
+        else:
+            self._send("not found", code=404)
+
+    def do_POST(self):
+        if self.path.startswith("/job/"):
+            name = self.path.split("/", 2)[2]
+            if name in agent.JOBS:
+                result = agent.do_job(name, agent.JOBS[name],
+                                      repo=os.environ.get("REWIND_REPO"),
+                                      issue=os.environ.get("REWIND_ISSUE"))
+                self.send_response(303)
+                self.send_header("Location", "/")
+                self.end_headers()
+                return
+        self._send("not found", code=404)
+
+    def log_message(self, *args):
+        pass
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8080"))
+    print(f"Rewind dashboard on :{port} (on_sprite={agent.on_sprite()})")
+    HTTPServer(("0.0.0.0", port), Handler).serve_forever()

@@ -1,0 +1,59 @@
+# ⏪ Rewind
+
+A personal agent that takes risky jobs on its own [Sprite](https://fly.io/sprites) —
+deploys, refactors, migrations — checkpoints itself first, and if the result
+fails its deterministic checks, rewinds the whole machine to the checkpoint.
+Every job and rollback is reported on the GitHub issue that ordered it, with
+the checkpoint ledger as proof.
+
+Built for **Fly.io Hack-mas 2026** (Dec 26 2026 – Jan 1 2027).
+
+## Why
+
+Coding agents break things. The usual answer is "be careful". Sprites offer a
+better one: a checkpoint is a copy-on-write snapshot of the whole disk, taken
+in ~300ms, and an agent inside the Sprite can create and restore its own
+checkpoints (`sprite-env checkpoints create/restore`). So Rewind doesn't ask
+permission to be brave — it snapshots, does the risky thing, checks the result
+with plain deterministic code (never an LLM's opinion), and rewinds if the
+checks fail.
+
+## How it works
+
+1. **Checkpoint** — `sprite-env checkpoints create` before every job.
+2. **Risky job** — e.g. rewrite the site the agent maintains.
+3. **Deterministic gate** — required markers present, structure intact, no
+   banned content, sane size. Code decides, not vibes.
+4. **Keep or rewind** — pass: the job stays, checkpoint remains as a safety
+   net. Fail: proof is posted to the GitHub issue first (a restore reverts
+   the disk, ledger included — so the durable record lives outside), then
+   `sprite-env checkpoints restore` brings the machine back.
+5. **GitHub connector** — orders come in as issues and verdicts go back as
+   comments, both through the Sprites connector gateway
+   (`sprite-env connectors find github` → `gateway_base_url`). The GitHub
+   token never enters the Sprite. An order is an exact line in the issue,
+   `rewind: break-site` or `rewind: safe-edit` — anything else is ignored,
+   the agent never guesses. The verdict comment doubles as the dedup
+   record: a restore reverts the local ledger, but it cannot revert
+   GitHub, so a rewound job is never re-run because the disk forgot it.
+
+The dashboard shows live numbers — checkpoints taken, jobs kept, rollbacks —
+and the full ledger. Two buttons demo the whole idea: *Safe edit* (kept) and
+*Break my site* (the agent wrecks its own page, checks fail, it rewinds, the
+page is back).
+
+## Run it
+
+Stdlib-only Python 3, no dependencies:
+
+```sh
+python3 server.py            # dashboard on :8080
+python3 agent.py job break-site
+REWIND_REPO=owner/repo python3 agent.py poll  # run issue orders once
+python3 tests/test_agent.py  # A/B proof: safe kept, breaking rewound
+```
+
+Off-Sprite, checkpoints fall back to local directory snapshots and are
+labelled `local-dev` in the ledger — the real thing uses Sprite checkpoints.
+Set `REWIND_REPO=owner/repo` and `REWIND_ISSUE=N` to report on a GitHub issue
+through the connector.

@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Rewind — a personal agent that takes risky jobs on its own Sprite,
+checkpoints itself first, and rewinds when deterministic checks fail.
+
+Built for Fly.io Hack-mas 2026 (Dec 26 2026 - Jan 1 2027).
+Runs on a Sprite; uses the GitHub Sprites connector (the token never
+enters the Sprite — calls go through the connector gateway).
+
+Design rules (learned from last year's winners):
+- Judgment is deterministic code, never an LLM. A job either passes its
+  checks or the agent rewinds. No vibes.
+- The ledger is the proof: every checkpoint, job, check and rollback is
+  recorded with timestamps and shown on the dashboard.
+- A real Sprite restore restarts the environment and reverts the disk,
+  including this ledger. So the durable rollback record is posted to the
+  GitHub issue *before* restoring, and reconciled on boot.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+SITE = ROOT / "site"
+LEDGER = ROOT / "ledger.jsonl"
+SNAPSHOTS = ROOT / "snapshots"
+REQUIRED_MARKER = "REWIND-OK"
+BANNED = ("TODO-BROKEN", "lorem ipsum dolor sit amet, consectetur")
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def log(event, **fields):
+    entry = {"ts": now(), "event": event, **fields}
+    with LEDGER.open("a") as fh:
+        fh.write(json.dumps(entry) + "\n")
+    return entry
+
+
+def read_ledger():
+    if not LEDGER.exists():
+        return []
+    out = []
+    for line in LEDGER.read_text().splitlines():
+        line = line.strip()
+        if line:
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return out
+
+
+# ---------------------------------------------------------------- checkpoints
+def on_sprite():
+    return shutil.which("sprite-env") is not None
+
+
+def checkpoint(comment):
+    """Snapshot before a risky job. Real Sprite checkpoint when available,
+    local directory snapshot for development off-Sprite (labelled as such)."""
+    if on_sprite():
+        proc = subprocess.run(
+            ["sprite-env", "checkpoints", "create"],
+            capture_output=True, text=True, timeout=60,
+        )
+        cid = (proc.stdout or "").strip().split()[-1] if proc.stdout.strip() else "unknown"
+        log("checkpoint", id=cid, mode="sprite", comment=comment,
+            rc=proc.returncode)
+        return cid
+    SNAPSHOTS.mkdir(exist_ok=True)
+    cid = "local-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    dest = SNAPSHOTS / cid
+    if dest.exists():
+        cid += f"-{int(time.time() * 1000) % 100000}"
+        dest = SNAPSHOTS / cid
+    shutil.copytree(SITE, dest / "site")
+    log("checkpoint", id=cid, mode="local-dev", comment=comment)
+    return cid
+
+
+def restore(cid):
+    """Rewind. On a Sprite this is async and restarts the environment;
+    the caller must post external proof (GitHub) before calling this."""
+    if on_sprite() and not cid.startswith("local-"):
+        log("restore_requested", id=cid, mode="sprite")
+        proc = subprocess.run(
+            ["sprite-env", "checkpoints", "restore", cid],
+            capture_output=True, text=True, timeout=60,
+        )
+        return proc.returncode == 0
+    src = SNAPSHOTS / cid / "site"
+    if not src.exists():
+        log("restore_failed", id=cid, reason="snapshot missing")
+        return False
+    shutil.rmtree(SITE)
+    shutil.copytree(src, SITE)
+    log("restored", id=cid, mode="local-dev")
+    return True
+
+
+# --------------------------------------------------------------------- checks
+def run_checks():
+    """Deterministic gate. Returns (ok, list_of_failures)."""
+    failures = []
+    index = SITE / "index.html"
+    if not index.exists():
+        return False, ["site/index.html missing"]
+    html = index.read_text(errors="replace")
+    if REQUIRED_MARKER not in html:
+        failures.append(f"required marker {REQUIRED_MARKER} gone")
+    if "<html" not in html.lower() or "</html>" not in html.lower():
+        failures.append("html structure broken")
+    for bad in BANNED:
+        if bad in html:
+            failures.append(f"banned content present: {bad!r}")
+    if len(html) < 200:
+        failures.append(f"page suspiciously small ({len(html)} bytes)")
+    return (not failures), failures
+
+
+# ------------------------------------------------------------- GitHub connector
+def github_gateway():
+    """Discover the GitHub connector gateway from inside the Sprite.
+    Returns base URL or None. The credential stays in Fly's gateway."""
+    env = os.environ.get("REWIND_GITHUB_GATEWAY")
+    if env:
+        return env.rstrip("/")
+    if not on_sprite():
+        return None
+    try:
+        proc = subprocess.run(
+            ["sprite-env", "connectors", "find", "github"],
+            capture_output=True, text=True, timeout=30,
+        )
+        data = json.loads(proc.stdout)
+        if data.get("match") == "connected":
+            return data["connector"]["gateway_base_url"].rstrip("/")
+    except Exception as exc:  # discovery is best-effort; jobs still run
+        log("connector_discovery_failed", error=str(exc))
+    return None
+
+
+def github_comment(repo, issue, body):
+    base = github_gateway()
+    if not base or not repo or not issue:
+        log("github_comment_skipped", repo=repo, issue=issue,
+            reason="no gateway/repo/issue")
+        return False
+    req = urllib.request.Request(
+        f"{base}/repos/{repo}/issues/{issue}/comments",
+        data=json.dumps({"body": body}).encode(),
+        headers={"Content-Type": "application/json",
+                 "Accept": "application/vnd.github+json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            ok = 200 <= resp.status < 300
+    except Exception as exc:
+        log("github_comment_failed", repo=repo, issue=issue, error=str(exc))
+        return False
+    log("github_comment", repo=repo, issue=issue, ok=ok)
+    return ok
+
+
+# ----------------------------------------------------------------------- jobs
+def do_job(name, mutate, repo=None, issue=None):
+    """The whole agent in one function: checkpoint -> risky work ->
+    deterministic checks -> keep it, or rewind and prove it."""
+    started = time.time()
+    cid = checkpoint(f"before job: {name}")
+    log("job_started", name=name, checkpoint=cid)
+    mutate()
+    ok, failures = run_checks()
+    elapsed = round(time.time() - started, 2)
+    if ok:
+        log("job_kept", name=name, checkpoint=cid, seconds=elapsed)
+        github_comment(repo, issue,
+                       f"✅ Rewind job `{name}` passed its checks and was kept. "
+                       f"Checkpoint `{cid}` remains as the safety net.")
+        return {"job": name, "kept": True, "checkpoint": cid, "seconds": elapsed}
+    log("job_failed_checks", name=name, checkpoint=cid, failures=failures)
+    # External proof BEFORE restore: a Sprite restore reverts this disk.
+    github_comment(repo, issue,
+                   f"⏪ Rewind job `{name}` failed deterministic checks "
+                   f"({'; '.join(failures)}). Rewinding to checkpoint `{cid}` now.")
+    restored = restore(cid)
+    ok_after, failures_after = run_checks()
+    log("job_rewound", name=name, checkpoint=cid, restored=restored,
+        healthy_after=ok_after, failures_after=failures_after,
+        seconds=round(time.time() - started, 2))
+    return {"job": name, "kept": False, "checkpoint": cid,
+            "failures": failures, "restored": restored,
+            "healthy_after": ok_after}
+
+
+def job_safe_edit():
+    index = SITE / "index.html"
+    html = index.read_text()
+    stamp = f"<!-- safe edit {now()} -->"
+    index.write_text(html.replace("</body>", stamp + "\n</body>"))
+
+
+def job_break_site():
+    """The demo hook: the agent wrecks its own site on purpose."""
+    (SITE / "index.html").write_text("<html><body>TODO-BROKEN</body></html>")
+
+
+JOBS = {"safe-edit": job_safe_edit, "break-site": job_break_site}
+
+
+# ------------------------------------------------------------- issue intake
+def parse_issue_command(title, body):
+    """A job order is an exact line `rewind: <job>` in the issue title or
+    body. Anything else is not an order — the agent never guesses."""
+    for text in (title or "", body or ""):
+        for line in text.splitlines():
+            line = line.strip().lower()
+            if line.startswith("rewind:"):
+                name = line.split(":", 1)[1].strip()
+                return name if name in JOBS else None
+    return None
+
+
+def github_get_json(path):
+    base = github_gateway()
+    if not base:
+        return None
+    req = urllib.request.Request(
+        f"{base}{path}",
+        headers={"Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode())
+    except Exception as exc:
+        log("github_get_failed", path=path, error=str(exc))
+        return None
+
+
+def already_reported(repo, issue):
+    """True if a Rewind verdict comment already exists on the issue.
+    This is the durable dedup record: a Sprite restore reverts the local
+    ledger, but it cannot revert GitHub, so a rewound job is never
+    re-run just because the disk forgot it happened."""
+    comments = github_get_json(f"/repos/{repo}/issues/{issue}/comments")
+    if not isinstance(comments, list):
+        return False
+    return any("Rewind job `" in (c.get("body") or "") for c in comments)
+
+
+def poll_issues(repo):
+    """One intake pass: open issues carrying a `rewind: <job>` order are
+    run (checkpoint -> job -> checks -> keep/rewind) and reported back on
+    the same issue through the connector. Returns per-issue results."""
+    issues = github_get_json(f"/repos/{repo}/issues?state=open&per_page=50")
+    if not isinstance(issues, list):
+        log("poll_failed", repo=repo)
+        return []
+    results = []
+    for issue in issues:
+        if "pull_request" in issue:
+            continue
+        name = parse_issue_command(issue.get("title"), issue.get("body"))
+        if not name:
+            continue
+        number = issue["number"]
+        if already_reported(repo, number):
+            log("issue_skipped_done", repo=repo, issue=number, job=name)
+            continue
+        log("issue_order", repo=repo, issue=number, job=name)
+        results.append({"issue": number,
+                        **do_job(name, JOBS[name], repo=repo, issue=number)})
+    return results
+
+
+def stats():
+    entries = read_ledger()
+    return {
+        "checkpoints": sum(e["event"] == "checkpoint" for e in entries),
+        "jobs_kept": sum(e["event"] == "job_kept" for e in entries),
+        "rollbacks": sum(e["event"] == "job_rewound" for e in entries),
+        "healthy": run_checks()[0],
+        "on_sprite": on_sprite(),
+        "entries": entries[-30:],
+    }
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "stats"
+    if cmd == "job" and len(sys.argv) > 2 and sys.argv[2] in JOBS:
+        print(json.dumps(do_job(sys.argv[2], JOBS[sys.argv[2]],
+                                repo=os.environ.get("REWIND_REPO"),
+                                issue=os.environ.get("REWIND_ISSUE")), indent=2))
+    elif cmd == "poll":
+        repo = os.environ.get("REWIND_REPO")
+        if not repo:
+            print(json.dumps({"error": "set REWIND_REPO=owner/repo"}))
+            sys.exit(2)
+        print(json.dumps(poll_issues(repo), indent=2))
+    elif cmd == "check":
+        ok, failures = run_checks()
+        print(json.dumps({"healthy": ok, "failures": failures}))
+        sys.exit(0 if ok else 1)
+    else:
+        s = stats()
+        s.pop("entries")
+        print(json.dumps(s, indent=2))
