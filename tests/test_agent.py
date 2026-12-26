@@ -68,7 +68,9 @@ def run():
     s = agent.stats()
     assert s["checkpoints"] == 3 and s["jobs_kept"] == 1 and s["rollbacks"] == 2, s
     assert s["healthy"] is True, s
-    print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks", "healthy")})
+    assert s["last_rewind_seconds"] is not None and s["last_rewind_seconds"] >= 0, s
+    print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
+                                     "last_rewind_seconds", "healthy")})
 
 
 if __name__ == "__main__":

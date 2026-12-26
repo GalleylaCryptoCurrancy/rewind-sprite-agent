@@ -30,6 +30,7 @@ Judgment is code, not vibes.</p>
 <div class="num"><b>{checkpoints}</b>checkpoints</div>
 <div class="num"><b>{jobs_kept}</b>jobs kept</div>
 <div class="num"><b>{rollbacks}</b>rollbacks</div>
+<div class="num"><b>{last_rewind}</b>last rewind (seconds, break → healthy)</div>
 <div class="num"><b class="{health_class}">{health}</b>site health</div>
 </div>
 <p>
@@ -69,6 +70,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(PAGE.format(
                 checkpoints=s["checkpoints"], jobs_kept=s["jobs_kept"],
                 rollbacks=s["rollbacks"],
+                last_rewind=("—" if s["last_rewind_seconds"] is None
+                             else s["last_rewind_seconds"]),
                 health="ALIVE" if s["healthy"] else "BROKEN",
                 health_class="ok" if s["healthy"] else "bad", rows=rows))
         else:

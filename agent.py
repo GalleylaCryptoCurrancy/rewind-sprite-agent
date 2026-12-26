@@ -283,10 +283,14 @@ def poll_issues(repo):
 
 def stats():
     entries = read_ledger()
+    rewound = [e for e in entries if e["event"] == "job_rewound"]
     return {
         "checkpoints": sum(e["event"] == "checkpoint" for e in entries),
         "jobs_kept": sum(e["event"] == "job_kept" for e in entries),
-        "rollbacks": sum(e["event"] == "job_rewound" for e in entries),
+        "rollbacks": len(rewound),
+        # Proof on the dashboard face: how long the last break -> rewind ->
+        # healthy cycle actually took, measured, not claimed.
+        "last_rewind_seconds": rewound[-1].get("seconds") if rewound else None,
         "healthy": run_checks()[0],
         "on_sprite": on_sprite(),
         "entries": entries[-30:],
