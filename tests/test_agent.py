@@ -58,7 +58,9 @@ def run():
          {"number": 8, "title": "just chatting", "body": ""},
          {"number": 9, "title": "rewind: safe-edit", "body": "",
           "pull_request": {}}]
-        if "/issues?" in path else [{"body": b} for b in comments])
+        if "/issues?" in path else
+        [{"body": b, "user": {"login": "owner"},
+          "author_association": "OWNER"} for b in comments])
     try:
         first = agent.poll_issues("owner/repo")
         assert len(first) == 1 and first[0]["issue"] == 7, first
@@ -202,7 +204,8 @@ def run():
     # restore wipes the local ledger. A later page that cannot be read
     # is unverified (None), never "no verdict".
     filler = [{"body": "chatter"}] * 100
-    verdict = [{"body": "⏪ Rewind job `break-site` failed checks"}]
+    verdict = [{"body": "⏪ Rewind job `break-site` failed checks",
+                "user": {"login": "owner"}}]
     real_get = agent.github_get_json
     agent.github_get_json = lambda path: (
         filler if "&page=1" in path else verdict)
@@ -213,6 +216,31 @@ def run():
     agent.github_get_json = lambda path: filler if "&page=1" in path else None
     try:
         assert agent.already_reported("owner/repo", 7) is None
+    finally:
+        agent.github_get_json = real_get
+
+    # Dedup poisoning: the repo is public, so a stranger can comment a
+    # fake verdict on the owner's order issue. That must not block the
+    # job — only a verdict from a trusted identity counts. A passing
+    # quote of a verdict is not a verdict either.
+    fake = "⏪ Rewind job `break-site` failed checks, rewinding now."
+    assert not agent.is_verdict_comment(
+        {"body": fake, "user": {"login": "stranger"},
+         "author_association": "NONE"}, "owner/repo")
+    assert not agent.is_verdict_comment({"body": fake}, "owner/repo")
+    assert not agent.is_verdict_comment(
+        {"body": f"quoting: {fake}", "user": {"login": "owner"}},
+        "owner/repo")
+    assert agent.is_verdict_comment(
+        {"body": fake, "user": {"login": "Owner"}}, "owner/repo")
+    assert agent.is_verdict_comment(
+        {"body": fake, "author_association": "COLLABORATOR"}, "owner/repo")
+    real_get = agent.github_get_json
+    agent.github_get_json = lambda path: [
+        {"body": fake, "user": {"login": "stranger"},
+         "author_association": "NONE"}]
+    try:
+        assert agent.already_reported("owner/repo", 7) is False
     finally:
         agent.github_get_json = real_get
 

@@ -357,6 +357,30 @@ def github_get_paged(path, per_page, max_pages=20):
     return None
 
 
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+VERDICT_PREFIXES = ("⛔ Rewind job `", "✅ Rewind job `",
+                    "⏪ Rewind job `", "⚠️ Rewind job `")
+
+
+def is_verdict_comment(comment, repo):
+    """A dedup record is a verdict this agent posted, not any comment
+    that mentions one. The repo is public: a stranger could comment
+    'Rewind job `break-site` ...' on the owner's order issue and block
+    the job forever, or quote a verdict in passing. So a verdict counts
+    only when it starts with a verdict prefix AND comes from a trusted
+    identity — the connector posts as the repo owner, so the owner's
+    login or a trusted author_association. Missing identity is not a
+    verdict."""
+    body = comment.get("body") or ""
+    if not body.startswith(VERDICT_PREFIXES):
+        return False
+    if comment.get("author_association") in TRUSTED_ASSOCIATIONS:
+        return True
+    login = ((comment.get("user") or {}).get("login") or "").lower()
+    owner = (repo or "").split("/", 1)[0].lower()
+    return bool(login) and login == owner
+
+
 def already_reported(repo, issue):
     """True if a Rewind verdict comment already exists on the issue,
     False if the comments were read and none exists, None if the
@@ -369,10 +393,7 @@ def already_reported(repo, issue):
         f"/repos/{repo}/issues/{issue}/comments", per_page=100)
     if comments is None:
         return None
-    return any("Rewind job `" in (c.get("body") or "") for c in comments)
-
-
-TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+    return any(is_verdict_comment(c, repo) for c in comments)
 
 
 def trusted_order(issue, repo):

@@ -43,7 +43,9 @@ checks fail.
    If the comments cannot be read, dedup is unverified and the order
    waits for the next poll instead of running on a guess. Dedup reads
    every comment page, not just the first hundred — a verdict buried
-   past page one still counts, and any unreadable page fails closed. And if a
+   past page one still counts, and any unreadable page fails closed. A
+   verdict only counts from a trusted identity, so a stranger cannot
+   block the owner's order by commenting a fake verdict. And if a
    restore itself fails, that is escalated on the same issue — the
    record never claims a rewind that did not happen, and the dashboard
    counts only restores that actually landed.
