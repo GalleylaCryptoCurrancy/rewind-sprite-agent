@@ -49,7 +49,9 @@ checks fail.
    verdict comment itself cannot be posted, a pending marker written
    *before* the checkpoint survives the restore with the disk, so
    the next poll reports the attempt as unverified instead of
-   re-running the job forever because the ledger forgot it. And if a
+   re-running the job forever because the ledger forgot it. Markers
+   are per issue, so ordering a second job never erases the first
+   job's marker. And if a
    restore itself fails, that is escalated on the same issue — the
    record never claims a rewind that did not happen, and the dashboard
    counts only restores that actually landed.

@@ -258,7 +258,7 @@ def run():
     finally:
         agent.github_comment = real_comment
     assert unproven["restored"] is True and unproven["healthy_after"] is True
-    assert agent.read_pending()["issue"] == 15, agent.read_pending()
+    assert agent.read_pending("owner/repo", 15)["issue"] == 15
     checkpoints_before = agent.stats()["checkpoints"]
     late_verdicts = []
     agent.github_comment = lambda repo, issue, body: \
@@ -272,7 +272,39 @@ def run():
     finally:
         agent.github_get_json, agent.github_comment = real_get, real_comment
     assert len(late_verdicts) == 1 and "will NOT be re-run" in late_verdicts[0]
-    assert agent.read_pending() is None
+    assert agent.read_pending("owner/repo", 15) is None
+    assert agent.stats()["checkpoints"] == checkpoints_before
+    assert agent.run_checks()[0] is True
+
+    # Pending markers are per issue: a second order must not overwrite
+    # the first order's marker. With a single slot, job A (verdict never
+    # landed) lost its marker when job B was ordered, and A re-ran on
+    # the next poll. Both markers coexist; clearing one keeps the
+    # other; the surviving marker still blocks a re-run and is
+    # reported exactly once, with no new checkpoint taken.
+    agent.write_pending("safe-edit", "owner/repo", 16)
+    agent.write_pending("break-site", "owner/repo", 17)
+    assert agent.read_pending("owner/repo", 16)["job"] == "safe-edit"
+    assert agent.read_pending("owner/repo", 17)["job"] == "break-site"
+    agent.clear_pending("owner/repo", 16)
+    assert agent.read_pending("owner/repo", 16) is None
+    assert agent.read_pending("owner/repo", 17)["job"] == "break-site"
+    checkpoints_before = agent.stats()["checkpoints"]
+    late_verdicts = []
+    real_comment, real_get = agent.github_comment, agent.github_get_json
+    agent.github_comment = lambda repo, issue, body: \
+        late_verdicts.append((issue, body)) or True
+    agent.github_get_json = lambda path: (
+        [{"number": 17, "title": "rewind: break-site", "body": "",
+          "author_association": "OWNER"}]
+        if "/issues?" in path else [])
+    try:
+        assert agent.poll_issues("owner/repo") == []
+    finally:
+        agent.github_get_json, agent.github_comment = real_get, real_comment
+    assert len(late_verdicts) == 1 and late_verdicts[0][0] == 17
+    assert "will NOT be re-run" in late_verdicts[0][1]
+    assert agent.read_pending("owner/repo", 17) is None
     assert agent.stats()["checkpoints"] == checkpoints_before
     assert agent.run_checks()[0] is True
 

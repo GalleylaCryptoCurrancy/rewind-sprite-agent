@@ -207,39 +207,61 @@ def github_comment(repo, issue, body):
     return ok
 
 
+def _pending_map():
+    """All pending markers, keyed `repo#issue`. One slot was not
+    enough: a second order overwrote the first order's marker, and if
+    the first verdict never landed, that job could re-run forever.
+    The legacy single-marker format is still read."""
+    try:
+        data = json.loads(PENDING.read_text())
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    if "job" in data and "repo" in data and "issue" in data:
+        return {f"{data['repo']}#{data['issue']}": data}
+    return {k: v for k, v in data.items() if isinstance(v, dict)}
+
+
+def _save_pending_map(markers):
+    if markers:
+        PENDING.write_text(json.dumps(markers))
+    else:
+        PENDING.unlink(missing_ok=True)
+
+
 def write_pending(name, repo, issue):
     """Intent record written BEFORE the checkpoint, so the checkpoint
     itself carries it. If the verdict comment cannot be posted and a
     Sprite restore then reverts the ledger, this marker is what comes
     back with the disk: proof the job was already attempted, so the
-    next poll reports it instead of re-running it forever."""
+    next poll reports it instead of re-running it forever. Markers are
+    per issue: ordering a second job never erases the first marker."""
     if not repo or not issue:
         return
     try:
-        PENDING.write_text(json.dumps(
-            {"job": name, "repo": repo, "issue": issue, "ts": now()}))
+        markers = _pending_map()
+        markers[f"{repo}#{issue}"] = {
+            "job": name, "repo": repo, "issue": issue, "ts": now()}
+        _save_pending_map(markers)
     except Exception as exc:
         log("pending_write_failed", repo=repo, issue=issue, error=str(exc))
 
 
-def read_pending():
-    try:
-        data = json.loads(PENDING.read_text())
-        return data if isinstance(data, dict) else None
-    except Exception:
+def read_pending(repo, issue):
+    if not repo or not issue:
         return None
+    return _pending_map().get(f"{repo}#{issue}")
 
 
 def clear_pending(repo, issue):
     if not repo or not issue:
         return
-    pending = read_pending()
-    if pending is None:
-        return
-    if pending.get("repo") != repo or pending.get("issue") != issue:
+    markers = _pending_map()
+    if markers.pop(f"{repo}#{issue}", None) is None:
         return
     try:
-        PENDING.unlink()
+        _save_pending_map(markers)
     except Exception:
         pass
 
@@ -496,9 +518,8 @@ def poll_issues(repo):
             clear_pending(repo, number)
             log("issue_skipped_done", repo=repo, issue=number, job=name)
             continue
-        pending = read_pending()
-        if (reported is False and pending and pending.get("repo") == repo
-                and pending.get("issue") == number):
+        pending = read_pending(repo, number)
+        if reported is False and pending:
             # Attempted before, but no verdict ever landed (the proof
             # comment failed, and a restore may have reverted the
             # ledger). The pre-checkpoint marker survived — report the
