@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -172,7 +173,18 @@ def github_comment(repo, issue, body):
 
 
 # ----------------------------------------------------------------------- jobs
+# One risky job at a time, ever: the dashboard buttons and the autonomous
+# issue poll run in different threads, and two jobs racing would checkpoint
+# each other's half-broken site and restore over each other.
+JOB_LOCK = threading.Lock()
+
+
 def do_job(name, mutate, repo=None, issue=None):
+    with JOB_LOCK:
+        return _do_job(name, mutate, repo=repo, issue=issue)
+
+
+def _do_job(name, mutate, repo=None, issue=None):
     """The whole agent in one function: checkpoint -> risky work ->
     deterministic checks -> keep it, or rewind and prove it."""
     started = time.time()

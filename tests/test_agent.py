@@ -79,8 +79,32 @@ def run():
     server.poll_loop("owner/repo", 0.01, stop=stop, poll=flaky)
     assert ticks == ["owner/repo", "owner/repo"], ticks
 
+    # Concurrency: dashboard + poll threads firing at once must serialize —
+    # never two risky jobs inside checkpoint/mutate/restore at the same time.
+    import time as _time
+    active, peak, results = [0], [0], []
+    def slow(job):
+        def mutate():
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+            _time.sleep(0.05)
+            job()
+            active[0] -= 1
+        return mutate
+    threads = [threading.Thread(
+        target=lambda n=n, j=j: results.append(agent.do_job(n, slow(j))))
+        for n, j in (("safe-edit", agent.job_safe_edit),
+                     ("break-site", agent.job_break_site))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak[0] == 1, f"jobs overlapped: peak={peak[0]}"
+    assert sorted(r["kept"] for r in results) == [False, True], results
+    assert agent.run_checks()[0] is True
+
     s = agent.stats()
-    assert s["checkpoints"] == 3 and s["jobs_kept"] == 1 and s["rollbacks"] == 2, s
+    assert s["checkpoints"] == 5 and s["jobs_kept"] == 2 and s["rollbacks"] == 3, s
     assert s["healthy"] is True, s
     assert s["last_rewind_seconds"] is not None and s["last_rewind_seconds"] >= 0, s
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
