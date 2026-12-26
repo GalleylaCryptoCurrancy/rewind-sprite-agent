@@ -51,7 +51,9 @@ checks fail.
    the next poll reports the attempt as unverified instead of
    re-running the job forever because the ledger forgot it. Markers
    are per issue, so ordering a second job never erases the first
-   job's marker. And if a
+   job's marker. One malformed entry in the issue list cannot poison
+   the poll either: it is skipped, and the valid order behind it
+   still runs. And if a
    restore itself fails, that is escalated on the same issue — the
    record never claims a rewind that did not happen, and the dashboard
    counts only restores that actually landed.

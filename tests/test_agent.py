@@ -308,8 +308,33 @@ def run():
     assert agent.stats()["checkpoints"] == checkpoints_before
     assert agent.run_checks()[0] is True
 
+    # Poison issue: one malformed entry in the issue list (no number,
+    # wrong types, not even a dict) must not crash the poll and block
+    # every later order on every tick. It is skipped; the valid owner
+    # order behind it still runs exactly once.
+    real_comment, real_get = agent.github_comment, agent.github_get_json
+    agent.github_comment = lambda repo, issue, body: True
+    agent.github_get_json = lambda path: (
+        [{"title": "rewind: break-site", "body": "",
+          "author_association": "OWNER"},
+         "not-a-dict",
+         {"number": "18", "title": 42, "body": None,
+          "author_association": "OWNER"},
+         {"number": 18, "title": "rewind: safe-edit", "body": "",
+          "author_association": "OWNER"}]
+        if "/issues?" in path else [])
+    try:
+        poisoned = agent.poll_issues("owner/repo")
+    finally:
+        agent.github_get_json, agent.github_comment = real_get, real_comment
+    assert not agent.is_verdict_comment("junk", "owner/repo")
+    assert not agent.trusted_order({"user": "owner"}, "owner/repo")
+    assert len(poisoned) == 1 and poisoned[0]["issue"] == 18, poisoned
+    assert poisoned[0]["kept"] is True, poisoned
+    assert agent.run_checks()[0] is True
+
     s = agent.stats()
-    assert s["checkpoints"] == 8 and s["jobs_kept"] == 2 and s["rollbacks"] == 5, s
+    assert s["checkpoints"] == 9 and s["jobs_kept"] == 3 and s["rollbacks"] == 5, s
     assert s["restore_failures"] == 1, s
     assert s["healthy"] is True, s
     assert s["last_rewind_seconds"] is not None and s["last_rewind_seconds"] >= 0, s

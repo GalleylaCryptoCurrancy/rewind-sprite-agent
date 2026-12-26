@@ -391,7 +391,9 @@ JOBS = {"safe-edit": job_safe_edit, "break-site": job_break_site}
 def parse_issue_command(title, body):
     """A job order is an exact line `rewind: <job>` in the issue title or
     body. Anything else is not an order — the agent never guesses."""
-    for text in (title or "", body or ""):
+    for text in (title, body):
+        if not isinstance(text, str):
+            continue
         for line in text.splitlines():
             line = line.strip().lower()
             if line.startswith("rewind:"):
@@ -449,12 +451,16 @@ def is_verdict_comment(comment, repo):
     identity — the connector posts as the repo owner, so the owner's
     login or a trusted author_association. Missing identity is not a
     verdict."""
-    body = comment.get("body") or ""
-    if not body.startswith(VERDICT_PREFIXES):
+    if not isinstance(comment, dict):
+        return False
+    body = comment.get("body")
+    if not isinstance(body, str) or not body.startswith(VERDICT_PREFIXES):
         return False
     if comment.get("author_association") in TRUSTED_ASSOCIATIONS:
         return True
-    login = ((comment.get("user") or {}).get("login") or "").lower()
+    user = comment.get("user")
+    login = (user.get("login") if isinstance(user, dict) else "") or ""
+    login = login.lower() if isinstance(login, str) else ""
     owner = (repo or "").split("/", 1)[0].lower()
     return bool(login) and login == owner
 
@@ -480,9 +486,13 @@ def trusted_order(issue, repo):
     `rewind: break-site`. Only the repo owner (by login) or a trusted
     author_association may order a job. Missing identity data fails
     closed — an unverifiable order is not an order."""
+    if not isinstance(issue, dict):
+        return False
     if issue.get("author_association") in TRUSTED_ASSOCIATIONS:
         return True
-    login = ((issue.get("user") or {}).get("login") or "").lower()
+    user = issue.get("user")
+    login = (user.get("login") if isinstance(user, dict) else "") or ""
+    login = login.lower() if isinstance(login, str) else ""
     owner = (repo or "").split("/", 1)[0].lower()
     return bool(login) and login == owner
 
@@ -498,19 +508,28 @@ def poll_issues(repo):
         return []
     results = []
     for issue in issues:
-        if "pull_request" in issue:
+        # One malformed entry must not poison the whole poll: a crash
+        # here would block every later order on every tick. Skip what
+        # cannot be identified; never guess an issue number.
+        if not isinstance(issue, dict) or "pull_request" in issue:
             continue
         name = parse_issue_command(issue.get("title"), issue.get("body"))
         if not name:
             continue
-        number = issue["number"]
+        number = issue.get("number")
+        if not isinstance(number, int) or isinstance(number, bool) \
+                or number <= 0:
+            log("issue_skipped_malformed", repo=repo, job=name,
+                number=repr(number))
+            continue
         if not trusted_order(issue, repo):
             # Stranger's order: never run it, and never comment either —
             # a reply would repeat every poll and invite more. The local
             # ledger entry is the only trace.
             log("issue_skipped_unauthorized", repo=repo, issue=number,
                 job=name,
-                author=(issue.get("user") or {}).get("login"),
+                author=(issue["user"].get("login")
+                        if isinstance(issue.get("user"), dict) else None),
                 association=issue.get("author_association"))
             continue
         reported = already_reported(repo, number)
