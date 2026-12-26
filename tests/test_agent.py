@@ -197,6 +197,25 @@ def run():
     (agent.SITE / "index.html").write_bytes(healthy_bytes)  # manual repair
     assert agent.run_checks()[0] is True
 
+    # Dedup reads every comment page: a verdict past the first 100
+    # comments must still be seen, or a finished job re-runs after a
+    # restore wipes the local ledger. A later page that cannot be read
+    # is unverified (None), never "no verdict".
+    filler = [{"body": "chatter"}] * 100
+    verdict = [{"body": "⏪ Rewind job `break-site` failed checks"}]
+    real_get = agent.github_get_json
+    agent.github_get_json = lambda path: (
+        filler if "&page=1" in path else verdict)
+    try:
+        assert agent.already_reported("owner/repo", 7) is True
+    finally:
+        agent.github_get_json = real_get
+    agent.github_get_json = lambda path: filler if "&page=1" in path else None
+    try:
+        assert agent.already_reported("owner/repo", 7) is None
+    finally:
+        agent.github_get_json = real_get
+
     s = agent.stats()
     assert s["checkpoints"] == 7 and s["jobs_kept"] == 2 and s["rollbacks"] == 4, s
     assert s["restore_failures"] == 1, s

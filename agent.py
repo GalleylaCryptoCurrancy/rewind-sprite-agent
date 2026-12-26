@@ -337,6 +337,26 @@ def github_get_json(path):
         return None
 
 
+def github_get_paged(path, per_page, max_pages=20):
+    """Every page of a GitHub list endpoint, or None if any page cannot
+    be read. Reading only the first page is a silent truncation: a
+    verdict comment past comment 100 would be invisible, and the dedup
+    check would happily re-run a finished job. A page that fails, or a
+    list longer than the cap, is unverified — never 'probably empty'."""
+    sep = "&" if "?" in path else "?"
+    out = []
+    for page in range(1, max_pages + 1):
+        data = github_get_json(
+            f"{path}{sep}per_page={per_page}&page={page}")
+        if not isinstance(data, list):
+            return None
+        out.extend(data)
+        if len(data) < per_page:
+            return out
+    log("github_paged_truncated", path=path, pages=max_pages)
+    return None
+
+
 def already_reported(repo, issue):
     """True if a Rewind verdict comment already exists on the issue,
     False if the comments were read and none exists, None if the
@@ -345,9 +365,9 @@ def already_reported(repo, issue):
     revert GitHub, so a rewound job is never re-run just because the
     disk forgot it happened. Unreadable means unverified — the caller
     must not run the job on a guess."""
-    comments = github_get_json(
-        f"/repos/{repo}/issues/{issue}/comments?per_page=100")
-    if not isinstance(comments, list):
+    comments = github_get_paged(
+        f"/repos/{repo}/issues/{issue}/comments", per_page=100)
+    if comments is None:
         return None
     return any("Rewind job `" in (c.get("body") or "") for c in comments)
 
@@ -373,8 +393,8 @@ def poll_issues(repo):
     a trusted author are run (checkpoint -> job -> checks -> keep/rewind)
     and reported back on the same issue through the connector. Returns
     per-issue results."""
-    issues = github_get_json(f"/repos/{repo}/issues?state=open&per_page=50")
-    if not isinstance(issues, list):
+    issues = github_get_paged(f"/repos/{repo}/issues?state=open", per_page=50)
+    if issues is None:
         log("poll_failed", repo=repo)
         return []
     results = []
