@@ -119,8 +119,19 @@ def run():
     assert aborted["checkpoint"] is None and aborted["healthy_after"] is True
     assert (agent.SITE / "index.html").read_bytes() == before
 
+    # Crash mid-mutation: a job that wrecks the site and then raises must
+    # still be rewound — a crash is a failed check, not an escape hatch.
+    def crash_midway():
+        agent.job_break_site()
+        raise RuntimeError("deploy exploded halfway")
+    crashed = agent.do_job("break-site", crash_midway)
+    assert crashed["kept"] is False and crashed["restored"] is True, crashed
+    assert crashed["healthy_after"] is True, crashed
+    assert any("crashed" in f for f in crashed["failures"]), crashed
+    assert agent.REQUIRED_MARKER in (agent.SITE / "index.html").read_text()
+
     s = agent.stats()
-    assert s["checkpoints"] == 5 and s["jobs_kept"] == 2 and s["rollbacks"] == 3, s
+    assert s["checkpoints"] == 6 and s["jobs_kept"] == 2 and s["rollbacks"] == 4, s
     assert s["healthy"] is True, s
     assert s["last_rewind_seconds"] is not None and s["last_rewind_seconds"] >= 0, s
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",

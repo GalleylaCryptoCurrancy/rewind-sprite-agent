@@ -222,8 +222,16 @@ def _do_job(name, mutate, repo=None, issue=None):
                 "healthy_after": ok_after, "failures_after": failures_after,
                 "seconds": round(time.time() - started, 2)}
     log("job_started", name=name, checkpoint=cid)
-    mutate()
-    ok, failures = run_checks()
+    try:
+        mutate()
+    except Exception as exc:
+        # A job that crashes mid-mutation is the most dangerous kind: the
+        # site may be half-written. A crash is a failed check, never an
+        # escape hatch past the rewind.
+        log("job_crashed", name=name, checkpoint=cid, error=str(exc))
+        ok, failures = False, [f"job crashed mid-mutation: {exc}"]
+    else:
+        ok, failures = run_checks()
     elapsed = round(time.time() - started, 2)
     if ok:
         log("job_kept", name=name, checkpoint=cid, seconds=elapsed)

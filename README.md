@@ -23,7 +23,8 @@ checks fail.
 1. **Checkpoint** — `sprite-env checkpoints create` before every job.
 2. **Risky job** — e.g. rewrite the site the agent maintains.
 3. **Deterministic gate** — required markers present, structure intact, no
-   banned content, sane size. Code decides, not vibes.
+   banned content, sane size. A job that crashes mid-mutation counts as a
+   failed check and is rewound too. Code decides, not vibes.
 4. **Keep or rewind** — pass: the job stays, checkpoint remains as a safety
    net. Fail: proof is posted to the GitHub issue first (a restore reverts
    the disk, ledger included — so the durable record lives outside), then
