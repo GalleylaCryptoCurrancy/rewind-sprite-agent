@@ -3,6 +3,8 @@
 import html
 import json
 import os
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import agent
@@ -94,7 +96,30 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def poll_loop(repo, interval, stop=None, poll=None):
+    """Autonomous intake: keep polling GitHub issues for `rewind: <job>`
+    orders while the dashboard serves. A failed pass never kills the
+    agent — it logs and waits for the next tick. Dedup lives on GitHub
+    (verdict comments), so a Sprite restore cannot cause a re-run."""
+    poll = poll or agent.poll_issues
+    while stop is None or not stop.is_set():
+        try:
+            poll(repo)
+        except Exception as exc:  # intake must not take the dashboard down
+            agent.log("poll_loop_error", repo=repo, error=str(exc))
+        if stop is not None:
+            stop.wait(interval)
+        else:
+            time.sleep(interval)
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
+    repo = os.environ.get("REWIND_REPO")
+    if repo:
+        interval = int(os.environ.get("REWIND_POLL_SECONDS", "60"))
+        threading.Thread(target=poll_loop, args=(repo, interval),
+                         daemon=True).start()
+        print(f"Polling {repo} every {interval}s for rewind orders")
     print(f"Rewind dashboard on :{port} (on_sprite={agent.on_sprite()})")
     HTTPServer(("0.0.0.0", port), Handler).serve_forever()

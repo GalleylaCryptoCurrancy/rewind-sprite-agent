@@ -10,6 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import agent
+import server
+import threading
 
 
 def main():
@@ -64,6 +66,18 @@ def run():
         assert agent.poll_issues("owner/repo") == []
     finally:
         agent.github_get_json, agent.github_comment = real_get, real_comment
+
+    # Autonomous intake loop: ticks, survives a failing pass, stops clean.
+    ticks = []
+    def flaky(repo):
+        ticks.append(repo)
+        if len(ticks) == 1:
+            raise RuntimeError("gateway down")
+        stop.set()
+        return []
+    stop = threading.Event()
+    server.poll_loop("owner/repo", 0.01, stop=stop, poll=flaky)
+    assert ticks == ["owner/repo", "owner/repo"], ticks
 
     s = agent.stats()
     assert s["checkpoints"] == 3 and s["jobs_kept"] == 1 and s["rollbacks"] == 2, s

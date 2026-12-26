@@ -50,6 +50,7 @@ Stdlib-only Python 3, no dependencies:
 python3 server.py            # dashboard on :8080
 python3 agent.py job break-site
 REWIND_REPO=owner/repo python3 agent.py poll  # run issue orders once
+REWIND_REPO=owner/repo python3 server.py      # dashboard + autonomous poll loop (60s)
 python3 tests/test_agent.py  # A/B proof: safe kept, breaking rewound
 ```
 
