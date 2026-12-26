@@ -108,20 +108,35 @@ def checkpoint(comment):
 
 def restore(cid):
     """Rewind. On a Sprite this is async and restarts the environment;
-    the caller must post external proof (GitHub) before calling this."""
+    the caller must post external proof (GitHub) before calling this.
+    Never raises: a failed restore is a result the caller must report,
+    not an exception that kills the agent with a broken site."""
     if on_sprite() and not cid.startswith("local-"):
         log("restore_requested", id=cid, mode="sprite")
-        proc = subprocess.run(
-            ["sprite-env", "checkpoints", "restore", cid],
-            capture_output=True, text=True, timeout=60,
-        )
-        return proc.returncode == 0
+        try:
+            proc = subprocess.run(
+                ["sprite-env", "checkpoints", "restore", cid],
+                capture_output=True, text=True, timeout=60,
+            )
+        except Exception as exc:
+            log("restore_failed", id=cid, mode="sprite", error=str(exc))
+            return False
+        if proc.returncode != 0:
+            log("restore_failed", id=cid, mode="sprite",
+                rc=proc.returncode,
+                stderr=(proc.stderr or "").strip()[-300:])
+            return False
+        return True
     src = SNAPSHOTS / cid / "site"
     if not src.exists():
         log("restore_failed", id=cid, reason="snapshot missing")
         return False
-    shutil.rmtree(SITE)
-    shutil.copytree(src, SITE)
+    try:
+        shutil.rmtree(SITE)
+        shutil.copytree(src, SITE)
+    except Exception as exc:
+        log("restore_failed", id=cid, mode="local-dev", error=str(exc))
+        return False
     log("restored", id=cid, mode="local-dev")
     return True
 
@@ -244,11 +259,36 @@ def _do_job(name, mutate, repo=None, issue=None):
     github_comment(repo, issue,
                    f"⏪ Rewind job `{name}` failed deterministic checks "
                    f"({'; '.join(failures)}). Rewinding to checkpoint `{cid}` now.")
-    restored = restore(cid)
+    try:
+        restored = restore(cid)
+    except Exception as exc:  # restore() should not raise; belt and braces
+        log("restore_failed", id=cid, error=str(exc))
+        restored = False
+    if restored and on_sprite() and not cid.startswith("local-"):
+        # Sprite restore is async and restarts the environment: checking
+        # health now would read the still-broken pre-restart disk and
+        # report a false failure. Health is verified after the restart
+        # (dashboard / `agent.py check`), not guessed here.
+        log("job_rewind_pending_restart", name=name, checkpoint=cid,
+            seconds=round(time.time() - started, 2))
+        return {"job": name, "kept": False, "checkpoint": cid,
+                "failures": failures, "restored": True,
+                "healthy_after": None, "pending_restart": True}
     ok_after, failures_after = run_checks()
     log("job_rewound", name=name, checkpoint=cid, restored=restored,
         healthy_after=ok_after, failures_after=failures_after,
         seconds=round(time.time() - started, 2))
+    if not restored or not ok_after:
+        # The proof comment said "rewinding now" — if that did not bring
+        # the site back, the issue must hear that too, loudly. Silence
+        # here would leave a broken site and a confident-looking record.
+        github_comment(repo, issue,
+                       f"⚠️ Rewind job `{name}`: restore of checkpoint "
+                       f"`{cid}` {'failed' if not restored else 'completed'} "
+                       f"but the site is still unhealthy "
+                       f"({'; '.join(failures_after) or 'checks failing'}). "
+                       f"Manual intervention needed — this was NOT a "
+                       f"successful rewind.")
     return {"job": name, "kept": False, "checkpoint": cid,
             "failures": failures, "restored": restored,
             "healthy_after": ok_after}
@@ -346,11 +386,17 @@ def poll_issues(repo):
 
 def stats():
     entries = read_ledger()
-    rewound = [e for e in entries if e["event"] == "job_rewound"]
+    rewound = [e for e in entries
+               if e["event"] == "job_rewound" and e.get("restored")]
     return {
         "checkpoints": sum(e["event"] == "checkpoint" for e in entries),
         "jobs_kept": sum(e["event"] == "job_kept" for e in entries),
+        # Only a restore that actually happened counts as a rollback on
+        # the dashboard face; failures are shown as failures.
         "rollbacks": len(rewound),
+        "restore_failures": sum(
+            e["event"] == "job_rewound" and not e.get("restored")
+            for e in entries),
         # Proof on the dashboard face: how long the last break -> rewind ->
         # healthy cycle actually took, measured, not claimed.
         "last_rewind_seconds": rewound[-1].get("seconds") if rewound else None,

@@ -145,8 +145,31 @@ def run():
         agent.github_get_json, agent.github_comment = real_get, real_comment
     assert (agent.SITE / "index.html").read_bytes() == before
 
+    # Restore failure is reported, never silent and never fatal: if the
+    # rewind itself explodes, the job result says so, the ordering issue
+    # gets an escalation (not just the confident "rewinding now"), and
+    # the dashboard does not count it as a rollback.
+    healthy_bytes = (agent.SITE / "index.html").read_bytes()
+    escalations = []
+    real_restore, real_comment = agent.restore, agent.github_comment
+    def exploding_restore(cid):
+        raise RuntimeError("restore exploded")
+    agent.restore = exploding_restore
+    agent.github_comment = lambda repo, issue, body: escalations.append(body) or True
+    try:
+        failed = agent.do_job("break-site", agent.job_break_site,
+                              repo="owner/repo", issue=13)
+    finally:
+        agent.restore, agent.github_comment = real_restore, real_comment
+    assert failed["kept"] is False and failed["restored"] is False, failed
+    assert failed["healthy_after"] is False, failed
+    assert any("NOT a successful rewind" in b for b in escalations), escalations
+    (agent.SITE / "index.html").write_bytes(healthy_bytes)  # manual repair
+    assert agent.run_checks()[0] is True
+
     s = agent.stats()
-    assert s["checkpoints"] == 6 and s["jobs_kept"] == 2 and s["rollbacks"] == 4, s
+    assert s["checkpoints"] == 7 and s["jobs_kept"] == 2 and s["rollbacks"] == 4, s
+    assert s["restore_failures"] == 1, s
     assert s["healthy"] is True, s
     assert s["last_rewind_seconds"] is not None and s["last_rewind_seconds"] >= 0, s
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",

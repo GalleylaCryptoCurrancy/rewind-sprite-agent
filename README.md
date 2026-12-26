@@ -38,7 +38,10 @@ checks fail.
    record: a restore reverts the local ledger, but it cannot revert
    GitHub, so a rewound job is never re-run because the disk forgot it.
    If the comments cannot be read, dedup is unverified and the order
-   waits for the next poll instead of running on a guess.
+   waits for the next poll instead of running on a guess. And if a
+   restore itself fails, that is escalated on the same issue — the
+   record never claims a rewind that did not happen, and the dashboard
+   counts only restores that actually landed.
 
 The dashboard shows live numbers — checkpoints taken, jobs kept, rollbacks —
 and the full ledger. Two buttons demo the whole idea: *Safe edit* (kept) and
