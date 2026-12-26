@@ -66,23 +66,42 @@ def on_sprite():
 
 def checkpoint(comment):
     """Snapshot before a risky job. Real Sprite checkpoint when available,
-    local directory snapshot for development off-Sprite (labelled as such)."""
+    local directory snapshot for development off-Sprite (labelled as such).
+
+    Returns the checkpoint id, or None when no safety net was actually
+    taken. Fail closed: a risky job must never run on a checkpoint that
+    only exists in the ledger."""
     if on_sprite():
-        proc = subprocess.run(
-            ["sprite-env", "checkpoints", "create"],
-            capture_output=True, text=True, timeout=60,
-        )
-        cid = (proc.stdout or "").strip().split()[-1] if proc.stdout.strip() else "unknown"
+        try:
+            proc = subprocess.run(
+                ["sprite-env", "checkpoints", "create"],
+                capture_output=True, text=True, timeout=60,
+            )
+        except Exception as exc:
+            log("checkpoint_failed", mode="sprite", comment=comment,
+                error=str(exc))
+            return None
+        cid = (proc.stdout or "").strip().split()[-1] if proc.stdout.strip() else ""
+        if proc.returncode != 0 or not cid:
+            log("checkpoint_failed", mode="sprite", comment=comment,
+                rc=proc.returncode,
+                stderr=(proc.stderr or "").strip()[-300:])
+            return None
         log("checkpoint", id=cid, mode="sprite", comment=comment,
             rc=proc.returncode)
         return cid
-    SNAPSHOTS.mkdir(exist_ok=True)
-    cid = "local-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-    dest = SNAPSHOTS / cid
-    if dest.exists():
-        cid += f"-{int(time.time() * 1000) % 100000}"
+    try:
+        SNAPSHOTS.mkdir(exist_ok=True)
+        cid = "local-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         dest = SNAPSHOTS / cid
-    shutil.copytree(SITE, dest / "site")
+        if dest.exists():
+            cid += f"-{int(time.time() * 1000) % 100000}"
+            dest = SNAPSHOTS / cid
+        shutil.copytree(SITE, dest / "site")
+    except Exception as exc:
+        log("checkpoint_failed", mode="local-dev", comment=comment,
+            error=str(exc))
+        return None
     log("checkpoint", id=cid, mode="local-dev", comment=comment)
     return cid
 
@@ -189,6 +208,19 @@ def _do_job(name, mutate, repo=None, issue=None):
     deterministic checks -> keep it, or rewind and prove it."""
     started = time.time()
     cid = checkpoint(f"before job: {name}")
+    if cid is None:
+        # No safety net, no risky job. The site is untouched; say so on
+        # the issue that ordered it instead of silently doing nothing.
+        log("job_aborted_no_checkpoint", name=name)
+        github_comment(repo, issue,
+                       f"⛔ Rewind job `{name}` was NOT run: the pre-job "
+                       f"checkpoint failed, so there was no safety net to "
+                       f"rewind to. Nothing was changed.")
+        ok_after, failures_after = run_checks()
+        return {"job": name, "kept": False, "aborted": True,
+                "checkpoint": None, "restored": False,
+                "healthy_after": ok_after, "failures_after": failures_after,
+                "seconds": round(time.time() - started, 2)}
     log("job_started", name=name, checkpoint=cid)
     mutate()
     ok, failures = run_checks()

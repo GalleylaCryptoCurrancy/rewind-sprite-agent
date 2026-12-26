@@ -103,6 +103,22 @@ def run():
     assert sorted(r["kept"] for r in results) == [False, True], results
     assert agent.run_checks()[0] is True
 
+    # Fail closed: if the pre-job checkpoint cannot be taken (Sprite CLI
+    # errors), the risky job must not run at all — no safety net, no job,
+    # and the site stays byte-identical.
+    before = (agent.SITE / "index.html").read_bytes()
+    real_on_sprite, real_run = agent.on_sprite, agent.subprocess.run
+    agent.on_sprite = lambda: True
+    agent.subprocess.run = lambda *a, **k: type(
+        "P", (), {"returncode": 1, "stdout": "", "stderr": "boom"})()
+    try:
+        aborted = agent.do_job("break-site", agent.job_break_site)
+    finally:
+        agent.on_sprite, agent.subprocess.run = real_on_sprite, real_run
+    assert aborted["aborted"] is True and aborted["kept"] is False, aborted
+    assert aborted["checkpoint"] is None and aborted["healthy_after"] is True
+    assert (agent.SITE / "index.html").read_bytes() == before
+
     s = agent.stats()
     assert s["checkpoints"] == 5 and s["jobs_kept"] == 2 and s["rollbacks"] == 3, s
     assert s["healthy"] is True, s
