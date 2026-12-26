@@ -298,13 +298,17 @@ def github_get_json(path):
 
 
 def already_reported(repo, issue):
-    """True if a Rewind verdict comment already exists on the issue.
-    This is the durable dedup record: a Sprite restore reverts the local
-    ledger, but it cannot revert GitHub, so a rewound job is never
-    re-run just because the disk forgot it happened."""
-    comments = github_get_json(f"/repos/{repo}/issues/{issue}/comments")
+    """True if a Rewind verdict comment already exists on the issue,
+    False if the comments were read and none exists, None if the
+    comments could not be read at all. This is the durable dedup
+    record: a Sprite restore reverts the local ledger, but it cannot
+    revert GitHub, so a rewound job is never re-run just because the
+    disk forgot it happened. Unreadable means unverified — the caller
+    must not run the job on a guess."""
+    comments = github_get_json(
+        f"/repos/{repo}/issues/{issue}/comments?per_page=100")
     if not isinstance(comments, list):
-        return False
+        return None
     return any("Rewind job `" in (c.get("body") or "") for c in comments)
 
 
@@ -324,8 +328,15 @@ def poll_issues(repo):
         if not name:
             continue
         number = issue["number"]
-        if already_reported(repo, number):
+        reported = already_reported(repo, number)
+        if reported:
             log("issue_skipped_done", repo=repo, issue=number, job=name)
+            continue
+        if reported is None:
+            # Dedup unverified (gateway down / comments unreadable):
+            # running anyway could re-run a job whose verdict comment
+            # exists but could not be seen. Wait for the next poll.
+            log("issue_skipped_unverified", repo=repo, issue=number, job=name)
             continue
         log("issue_order", repo=repo, issue=number, job=name)
         results.append({"issue": number,

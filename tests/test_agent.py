@@ -130,6 +130,21 @@ def run():
     assert any("crashed" in f for f in crashed["failures"]), crashed
     assert agent.REQUIRED_MARKER in (agent.SITE / "index.html").read_text()
 
+    # Dedup fail-closed: if the verdict comments cannot be read, the
+    # order is unverified — it must not run on a guess, because the
+    # verdict may exist and a re-run would repeat a finished job.
+    before = (agent.SITE / "index.html").read_bytes()
+    real_get, real_comment = agent.github_get_json, agent.github_comment
+    agent.github_comment = lambda repo, issue, body: True
+    agent.github_get_json = lambda path: (
+        [{"number": 11, "title": "rewind: break-site", "body": ""}]
+        if "/issues?" in path else None)
+    try:
+        assert agent.poll_issues("owner/repo") == []
+    finally:
+        agent.github_get_json, agent.github_comment = real_get, real_comment
+    assert (agent.SITE / "index.html").read_bytes() == before
+
     s = agent.stats()
     assert s["checkpoints"] == 6 and s["jobs_kept"] == 2 and s["rollbacks"] == 4, s
     assert s["healthy"] is True, s
