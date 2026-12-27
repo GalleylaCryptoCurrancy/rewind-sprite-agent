@@ -59,8 +59,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/site":
             index = agent.SITE / "index.html"
-            self._send(index.read_bytes() if index.exists() else b"gone",
-                       code=200 if index.exists() else 500)
+            try:
+                body = index.read_bytes()
+            except OSError:
+                body = None
+            self._send(body if body is not None else b"gone",
+                       code=200 if body is not None else 500)
         elif self.path == "/stats.json":
             self._send(json.dumps(agent.stats()), "application/json")
         elif self.path in ("/", "/index.html"):

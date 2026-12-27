@@ -348,6 +348,32 @@ def run():
     assert s["restore_failures"] == 1, s
     assert s["healthy"] is True, s
     assert s["last_rewind_seconds"] is not None and s["last_rewind_seconds"] >= 0, s
+
+    # Unreadable site/ledger fail closed, never crash: a directory where
+    # index.html (or the ledger) should be is a failed check / empty
+    # ledger, so the gate rewinds and the dashboard keeps serving
+    # instead of dying on every read.
+    index = agent.SITE / "index.html"
+    backup = agent.SITE / "index.html.bak"
+    index.rename(backup)
+    index.mkdir()
+    try:
+        ok, failures = agent.run_checks()
+        assert ok is False and any("unreadable" in f for f in failures), failures
+    finally:
+        index.rmdir()
+        backup.rename(index)
+    assert agent.run_checks()[0] is True
+    real_ledger = agent.LEDGER
+    agent.LEDGER = agent.ROOT / "ledger-as-dir"
+    agent.LEDGER.mkdir()
+    try:
+        assert agent.read_ledger() == []
+        assert agent.stats()["checkpoints"] == 0
+    finally:
+        agent.LEDGER.rmdir()
+        agent.LEDGER = real_ledger
+    assert agent.stats()["checkpoints"] == 9
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

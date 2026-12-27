@@ -49,8 +49,15 @@ def log(event, **fields):
 def read_ledger():
     if not LEDGER.exists():
         return []
+    try:
+        text = LEDGER.read_text()
+    except OSError:
+        # Unreadable ledger (directory in its place, permissions): the
+        # dashboard must still serve and say what it can. Crashing here
+        # would take stats()/the dashboard down on every read forever.
+        return []
     out = []
-    for line in LEDGER.read_text().splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if not line:
             continue
@@ -161,7 +168,13 @@ def run_checks():
     index = SITE / "index.html"
     if not index.exists():
         return False, ["site/index.html missing"]
-    html = index.read_text(errors="replace")
+    try:
+        html = index.read_text(errors="replace")
+    except OSError as exc:
+        # Unreadable index (a directory in its place, permissions) is a
+        # failed check, not an exception: the gate must fail closed and
+        # trigger the rewind, never crash the agent/dashboard.
+        return False, [f"site/index.html unreadable: {exc}"]
     if REQUIRED_MARKER not in html:
         failures.append(f"required marker {REQUIRED_MARKER} gone")
     if "<html" not in html.lower() or "</html>" not in html.lower():
