@@ -475,6 +475,30 @@ def run():
         pipe.unlink()
     assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
     assert agent.run_checks()[0] is True
+
+    # A symlink in site/ must not be dereferenced into a snapshot:
+    # copytree follows links, so a link to a file outside the site
+    # (a key, a huge tree) was copied in as site content. Checkpoint
+    # fails closed instead; same gate on restore, so a snapshot
+    # holding a symlink cannot smuggle outside content back in.
+    outside = agent.ROOT / "outside-secret.txt"
+    outside.write_text("SECRET-OUTSIDE-SITE")
+    leak = agent.SITE / "leak.txt"
+    leak.symlink_to(outside)
+    try:
+        assert agent.checkpoint("symlink in site") is None
+        aborted = agent.do_job("safe-edit", agent.job_safe_edit)
+        assert aborted["aborted"] is True, aborted
+    finally:
+        leak.unlink()
+    bad_link = agent.SNAPSHOTS / "local-bad-link" / "site"
+    bad_link.mkdir(parents=True)
+    (bad_link / "index.html").write_bytes(healthy_bytes)
+    (bad_link / "leak.txt").symlink_to(outside)
+    assert agent.restore("local-bad-link") is False
+    assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
+    assert not (agent.SITE / "leak.txt").exists()
+    assert agent.run_checks()[0] is True
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

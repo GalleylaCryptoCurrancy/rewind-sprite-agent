@@ -95,6 +95,24 @@ def read_ledger():
 
 
 # ---------------------------------------------------------------- checkpoints
+def _reject_unsafe_tree(root):
+    """Only regular files and real directories may enter or leave a
+    snapshot. lstat, never stat: a symlink's target type is not the
+    entry's type, and copytree dereferences links — a symlink planted
+    in site/ pointing outside (a key file, a huge tree, a loop) would
+    be copied into the snapshot as if it belonged to the site, and a
+    symlinked snapshot would smuggle outside content back in on
+    restore. A FIFO/socket/device would block copytree forever.
+    Raises OSError on anything unsafe; callers fail closed."""
+    if not stat.S_ISDIR(os.lstat(root).st_mode):
+        raise OSError(f"not a real directory: {root}")
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            mode = os.lstat(os.path.join(dirpath, name)).st_mode
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                raise OSError(f"non-regular file in tree: {name}")
+
+
 def on_sprite():
     return shutil.which("sprite-env") is not None
 
@@ -126,15 +144,7 @@ def checkpoint(comment):
             rc=proc.returncode)
         return cid
     try:
-        # A FIFO/socket/device anywhere in site/ would make copytree
-        # block forever opening it — the checkpoint (and with it the
-        # whole job, under JOB_LOCK) would hang instead of failing
-        # closed. Only regular files and directories may be snapshotted.
-        for dirpath, dirnames, filenames in os.walk(SITE):
-            for name in dirnames + filenames:
-                mode = os.stat(os.path.join(dirpath, name)).st_mode
-                if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                    raise OSError(f"non-regular file in site: {name}")
+        _reject_unsafe_tree(SITE)
         SNAPSHOTS.mkdir(exist_ok=True)
         cid = "local-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         dest = SNAPSHOTS / cid
@@ -182,6 +192,14 @@ def restore(cid):
     src = SNAPSHOTS / cid / "site"
     if not src.is_dir() or not (src / "index.html").is_file():
         log("restore_failed", id=cid, reason="snapshot missing/incomplete")
+        return False
+    try:
+        # Same gate as checkpoint, other direction: a snapshot holding
+        # a symlink/FIFO must not smuggle outside content (or a hang)
+        # into the live site. Validate before anything is moved.
+        _reject_unsafe_tree(src)
+    except OSError as exc:
+        log("restore_failed", id=cid, reason=str(exc))
         return False
     staging = SNAPSHOTS / f".restore-{cid}-{int(time.time() * 1000)}"
     trash = SNAPSHOTS / f".replaced-{cid}-{int(time.time() * 1000)}"
