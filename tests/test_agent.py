@@ -359,7 +359,7 @@ def run():
     index.mkdir()
     try:
         ok, failures = agent.run_checks()
-        assert ok is False and any("unreadable" in f for f in failures), failures
+        assert ok is False and any("not a regular file" in f for f in failures), failures
     finally:
         index.rmdir()
         backup.rename(index)
@@ -447,6 +447,34 @@ def run():
     assert after["checkpoints"] == before["checkpoints"], after
     assert after["rollbacks"] == before["rollbacks"], after
     assert after["healthy"] is True, after
+    # A job that replaces index.html with a FIFO must fail the gate,
+    # not hang it: opening a FIFO for read blocks until a writer
+    # appears, so the old gate hung forever under JOB_LOCK and the
+    # rewind never happened. Same for a FIFO planted elsewhere in
+    # site/ before a checkpoint (copytree would block opening it) —
+    # that fails closed with no checkpoint, so no risky job runs.
+    import os as _os
+    healthy_bytes = (agent.SITE / "index.html").read_bytes()
+
+    def fifo_site():
+        idx = agent.SITE / "index.html"
+        idx.unlink()
+        _os.mkfifo(idx)
+
+    fifoed = agent.do_job("fifo-site", fifo_site)
+    assert fifoed["kept"] is False and fifoed["restored"] is True, fifoed
+    assert fifoed["healthy_after"] is True, fifoed
+    assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
+    pipe = agent.SITE / "pipe"
+    _os.mkfifo(pipe)
+    try:
+        assert agent.checkpoint("fifo in site") is None
+        aborted = agent.do_job("safe-edit", agent.job_safe_edit)
+        assert aborted["aborted"] is True, aborted
+    finally:
+        pipe.unlink()
+    assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
+    assert agent.run_checks()[0] is True
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

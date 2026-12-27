@@ -60,7 +60,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/site":
             index = agent.SITE / "index.html"
             try:
-                body = index.read_bytes()
+                # Never open a non-regular file: a FIFO here would
+                # block the handler (and, single-threaded, the whole
+                # dashboard) until a writer appears.
+                st = index.stat()
+                body = (index.read_bytes()
+                        if agent.stat.S_ISREG(st.st_mode)
+                        and st.st_size <= agent.MAX_INDEX_BYTES else None)
             except OSError:
                 body = None
             self._send(body if body is not None else b"gone",

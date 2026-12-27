@@ -18,6 +18,7 @@ Design rules (learned from last year's winners):
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -32,6 +33,7 @@ LEDGER = ROOT / "ledger.jsonl"
 PENDING = ROOT / "pending.json"
 SNAPSHOTS = ROOT / "snapshots"
 REQUIRED_MARKER = "REWIND-OK"
+MAX_INDEX_BYTES = 1_000_000
 BANNED = ("TODO-BROKEN", "lorem ipsum dolor sit amet, consectetur")
 
 
@@ -124,6 +126,15 @@ def checkpoint(comment):
             rc=proc.returncode)
         return cid
     try:
+        # A FIFO/socket/device anywhere in site/ would make copytree
+        # block forever opening it — the checkpoint (and with it the
+        # whole job, under JOB_LOCK) would hang instead of failing
+        # closed. Only regular files and directories may be snapshotted.
+        for dirpath, dirnames, filenames in os.walk(SITE):
+            for name in dirnames + filenames:
+                mode = os.stat(os.path.join(dirpath, name)).st_mode
+                if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                    raise OSError(f"non-regular file in site: {name}")
         SNAPSHOTS.mkdir(exist_ok=True)
         cid = "local-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         dest = SNAPSHOTS / cid
@@ -208,8 +219,18 @@ def run_checks():
     """Deterministic gate. Returns (ok, list_of_failures)."""
     failures = []
     index = SITE / "index.html"
-    if not index.exists():
+    try:
+        st = index.stat()
+    except OSError:
         return False, ["site/index.html missing"]
+    if not stat.S_ISREG(st.st_mode):
+        # A FIFO/device in place of index.html: opening it for read
+        # blocks until a writer appears — the gate would hang forever
+        # under JOB_LOCK and the rewind would never happen. Not a
+        # regular file is a failed check, decided without opening it.
+        return False, ["site/index.html is not a regular file"]
+    if st.st_size > MAX_INDEX_BYTES:
+        return False, [f"site/index.html implausibly large ({st.st_size} bytes)"]
     try:
         html = index.read_text(errors="replace")
     except OSError as exc:
