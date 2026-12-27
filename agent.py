@@ -41,8 +41,16 @@ def now():
 
 def log(event, **fields):
     entry = {"ts": now(), "event": event, **fields}
-    with LEDGER.open("a") as fh:
-        fh.write(json.dumps(entry) + "\n")
+    try:
+        with LEDGER.open("a") as fh:
+            fh.write(json.dumps(entry) + "\n")
+    except OSError:
+        # Unwritable ledger (directory in its place, disk full): losing
+        # a local line must not kill the job, the poll loop, or the
+        # dashboard — log() is called on every path, including the
+        # error paths. The durable verdict record is the GitHub comment;
+        # stats() honestly shows only what could be read back.
+        pass
     return entry
 
 

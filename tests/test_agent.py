@@ -370,6 +370,10 @@ def run():
     try:
         assert agent.read_ledger() == []
         assert agent.stats()["checkpoints"] == 0
+        # Unwritable ledger must not crash log() either: it is called on
+        # every job/poll/error path, so one bad ledger file would kill
+        # the agent instead of just losing a local line.
+        assert agent.log("checkpoint", id="lost")["event"] == "checkpoint"
     finally:
         agent.LEDGER.rmdir()
         agent.LEDGER = real_ledger
