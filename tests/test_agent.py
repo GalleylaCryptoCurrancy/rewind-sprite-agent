@@ -499,6 +499,26 @@ def run():
     assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
     assert not (agent.SITE / "leak.txt").exists()
     assert agent.run_checks()[0] is True
+
+    # Pending markers are saved atomically: a crash mid-write used to
+    # truncate pending.json in place, leaving torn JSON that read back
+    # as "no markers" — every earlier order's anti-re-run record gone
+    # at once. A failed save must leave the previous map intact.
+    agent.write_pending("break-site", "o/r", 7001)
+    assert agent.read_pending("o/r", 7001)["job"] == "break-site"
+    real_replace = agent.os.replace
+    agent.os.replace = lambda *a, **k: (_ for _ in ()).throw(
+        OSError("simulated crash before rename"))
+    try:
+        agent.write_pending("safe-edit", "o/r", 7002)
+    finally:
+        agent.os.replace = real_replace
+    assert agent.read_pending("o/r", 7001)["job"] == "break-site"
+    assert agent.read_pending("o/r", 7002) is None
+    assert not (agent.PENDING.with_name(
+        agent.PENDING.name + ".tmp")).exists()
+    agent.clear_pending("o/r", 7001)
+    assert agent.read_pending("o/r", 7001) is None
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

@@ -330,10 +330,25 @@ def _pending_map():
 
 
 def _save_pending_map(markers):
-    if markers:
-        PENDING.write_text(json.dumps(markers))
-    else:
+    if not markers:
         PENDING.unlink(missing_ok=True)
+        return
+    # Atomic replace, never truncate-in-place: write_text() empties the
+    # file first, so a crash mid-write left torn JSON, _pending_map()
+    # read it as "no markers", and every earlier order's anti-re-run
+    # record vanished at once. Write beside the target, fsync, then
+    # rename over it — a crash leaves either the old map or the new
+    # one, never half of either.
+    tmp = PENDING.with_name(PENDING.name + ".tmp")
+    try:
+        with tmp.open("w") as fh:
+            fh.write(json.dumps(markers))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, PENDING)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def write_pending(name, repo, issue):
