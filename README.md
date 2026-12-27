@@ -61,7 +61,11 @@ checks fail.
    markers are only ever real regular files — a symlinked state file
    is never followed out of the agent's directory, and a FIFO in
    their place fails soft instead of hanging the job, the rewind
-   and the dashboard on one planted pipe.
+   and the dashboard on one planted pipe. The snapshots directory
+   itself is held to the same rule: a symlinked `snapshots/` or
+   snapshot id fails closed, so a checkpoint is never written
+   outside the agent and a restore never copies an outside tree in
+   as a checkpoint it did not take.
 
 The dashboard shows live numbers — checkpoints taken, jobs kept, rollbacks —
 and the full ledger. Two buttons demo the whole idea: *Safe edit* (kept) and

@@ -589,6 +589,32 @@ def run():
     assert not agent.PENDING.is_symlink()
     assert agent.read_pending("o/r", 7004)["job"] == "safe-edit"
     agent.clear_pending("o/r", 7004)
+
+    # The snapshots directory itself is never followed: a symlinked
+    # snapshots/ made checkpoint() write the safety net into the link
+    # target, and a symlinked snapshot id dir let restore() copy an
+    # outside tree in as a checkpoint it never took. Both fail closed
+    # and the live site is untouched.
+    import shutil as _shutil
+    outside_snap = agent.ROOT / "outside-snap"
+    outside_snap.mkdir()
+    real_snapshots = agent.ROOT / "snapshots-real"
+    agent.SNAPSHOTS.rename(real_snapshots)
+    agent.SNAPSHOTS.symlink_to(outside_snap, target_is_directory=True)
+    assert agent.checkpoint("snapshots symlink") is None
+    assert list(outside_snap.iterdir()) == []
+    agent.SNAPSHOTS.unlink()
+    real_snapshots.rename(agent.SNAPSHOTS)
+    evil = agent.ROOT / "evil-snap"
+    (evil / "site").mkdir(parents=True)
+    (evil / "site" / "index.html").write_text(
+        "<html><body>POISONED " + "y" * 300 + "</body></html>")
+    (agent.SNAPSHOTS / "local-evil").symlink_to(
+        evil, target_is_directory=True)
+    assert agent.restore("local-evil") is False
+    assert "POISONED" not in (agent.SITE / "index.html").read_text()
+    assert agent.run_checks()[0] is True
+    _shutil.rmtree(evil)
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

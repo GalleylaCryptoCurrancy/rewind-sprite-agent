@@ -147,6 +147,26 @@ def _reject_unsafe_tree(root):
                 raise OSError(f"non-regular file in tree: {name}")
 
 
+def _snapshots_dir(create=False):
+    """The snapshots directory itself must be a real directory. The
+    tree gate checks what is *inside* a snapshot, but a symlinked
+    snapshots/ (or a symlinked snapshot id dir) redirects the whole
+    safety net outside the agent: checkpoint() wrote the snapshot
+    into the link target, and restore() happily copied an outside
+    tree in as if it were a checkpoint it had taken. lstat, never
+    stat; anything else raises and callers fail closed."""
+    try:
+        mode = os.lstat(SNAPSHOTS).st_mode
+    except FileNotFoundError:
+        if not create:
+            raise
+        SNAPSHOTS.mkdir()
+        mode = os.lstat(SNAPSHOTS).st_mode
+    if not stat.S_ISDIR(mode):
+        raise OSError(f"snapshots is not a real directory: {SNAPSHOTS}")
+    return SNAPSHOTS
+
+
 def on_sprite():
     return shutil.which("sprite-env") is not None
 
@@ -179,12 +199,15 @@ def checkpoint(comment):
         return cid
     try:
         _reject_unsafe_tree(SITE)
-        SNAPSHOTS.mkdir(exist_ok=True)
+        _snapshots_dir(create=True)
         cid = "local-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         dest = SNAPSHOTS / cid
-        if dest.exists():
+        if dest.exists() or dest.is_symlink():
             cid += f"-{int(time.time() * 1000) % 100000}"
             dest = SNAPSHOTS / cid
+        # Create the id dir ourselves, exclusively: copytree into a
+        # pre-planted dest would write through whatever is there.
+        dest.mkdir()
         shutil.copytree(SITE, dest / "site")
     except Exception as exc:
         log("checkpoint_failed", mode="local-dev", comment=comment,
@@ -227,6 +250,17 @@ def restore(cid):
         # return True with the damage untouched. A local restore only
         # ever accepts ids checkpoint() minted ("local-...").
         log("restore_failed", id=cid, reason="bad checkpoint id")
+        return False
+    try:
+        _snapshots_dir()
+        # The id dir too: SNAPSHOTS/local-x as a symlink to an outside
+        # tree passed the tree gate (its site/ is a real dir — over
+        # there) and restore copied poisoned content in, logging
+        # "restored". Only a real dir checkpoint() minted counts.
+        if not stat.S_ISDIR(os.lstat(SNAPSHOTS / cid).st_mode):
+            raise OSError("snapshot id is not a real directory")
+    except OSError as exc:
+        log("restore_failed", id=cid, reason=str(exc))
         return False
     src = SNAPSHOTS / cid / "site"
     if not src.is_dir() or not (src / "index.html").is_file():
