@@ -394,6 +394,26 @@ def run():
     assert agent.restore("local-bad-empty") is False
     assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
     assert agent.run_checks()[0] is True
+
+    # The job being rewound may delete site/ outright or replace it
+    # with a plain file — exactly the damage a rewind exists to undo.
+    # rmtree() on a missing path or a file used to fail the restore
+    # and leave no site at all; both must now rewind to healthy.
+    deleted = agent.do_job("delete-site",
+                           lambda: shutil.rmtree(agent.SITE))
+    assert deleted["kept"] is False and deleted["restored"] is True, deleted
+    assert deleted["healthy_after"] is True, deleted
+    assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
+
+    def swap_site_for_file():
+        shutil.rmtree(agent.SITE)
+        agent.SITE.write_text("not a directory")
+
+    swapped = agent.do_job("swap-site", swap_site_for_file)
+    assert swapped["kept"] is False and swapped["restored"] is True, swapped
+    assert swapped["healthy_after"] is True, swapped
+    assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
+    assert agent.run_checks()[0] is True
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

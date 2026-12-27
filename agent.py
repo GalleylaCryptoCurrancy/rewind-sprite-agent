@@ -168,10 +168,28 @@ def restore(cid):
         log("restore_failed", id=cid, reason="snapshot missing/incomplete")
         return False
     staging = SNAPSHOTS / f".restore-{cid}-{int(time.time() * 1000)}"
+    trash = SNAPSHOTS / f".replaced-{cid}-{int(time.time() * 1000)}"
     try:
         shutil.copytree(src, staging)
-        shutil.rmtree(SITE)
-        staging.rename(SITE)
+        # The job being rewound may have deleted site/ outright or
+        # replaced it with a plain file — exactly the damage a rewind
+        # exists to undo. rmtree() on a missing path or a file raises,
+        # which used to fail the restore and leave no site at all.
+        # Move whatever is there aside (never delete it first), swap
+        # the staged copy in, and only then drop the replaced tree;
+        # if the swap fails, the old tree goes back where it was.
+        if SITE.is_symlink() or SITE.exists():
+            SITE.rename(trash)
+        try:
+            staging.rename(SITE)
+        except Exception:
+            if trash.exists() or trash.is_symlink():
+                trash.rename(SITE)
+            raise
+        if trash.is_dir() and not trash.is_symlink():
+            shutil.rmtree(trash, ignore_errors=True)
+        elif trash.exists() or trash.is_symlink():
+            trash.unlink(missing_ok=True)
     except Exception as exc:
         shutil.rmtree(staging, ignore_errors=True)
         log("restore_failed", id=cid, mode="local-dev", error=str(exc))
