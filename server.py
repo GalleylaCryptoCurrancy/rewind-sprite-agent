@@ -62,8 +62,12 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 # Never open a non-regular file: a FIFO here would
                 # block the handler (and, single-threaded, the whole
-                # dashboard) until a writer appears.
-                st = index.stat()
+                # dashboard) until a writer appears. lstat, not stat:
+                # a symlinked index/site must not serve outside files
+                # as if they were the maintained site.
+                if not agent.stat.S_ISDIR(os.lstat(agent.SITE).st_mode):
+                    raise OSError("site is not a real directory")
+                st = os.lstat(index)
                 body = (index.read_bytes()
                         if agent.stat.S_ISREG(st.st_mode)
                         and st.st_size <= agent.MAX_INDEX_BYTES else None)

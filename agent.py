@@ -243,7 +243,15 @@ def run_checks():
     failures = []
     index = SITE / "index.html"
     try:
-        st = index.stat()
+        # lstat, never stat: stat() follows symlinks, so an index.html
+        # (or site/ itself) swapped for a link to a healthy file
+        # outside the site passed every check and the job was kept —
+        # after which checkpoint() rightly rejected the tree forever
+        # and no later job could ever run or rewind. The gate and the
+        # checkpoint must agree on what a site is: real dir, real file.
+        if not stat.S_ISDIR(os.lstat(SITE).st_mode):
+            return False, ["site is not a real directory"]
+        st = os.lstat(index)
     except OSError:
         return False, ["site/index.html missing"]
     if not stat.S_ISREG(st.st_mode):

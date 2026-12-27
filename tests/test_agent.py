@@ -512,6 +512,26 @@ def run():
     assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
     assert agent.run_checks()[0] is True
 
+    # The gate must not follow symlinks: run_checks() used stat(), so
+    # a job swapping index.html for a link to a healthy file outside
+    # the site passed every check and was KEPT — after which
+    # checkpoint() rejected the tree and every later job aborted.
+    # A symlinked index is a failed check and the job rewinds.
+    outside_healthy = agent.ROOT / "outside-healthy.html"
+    outside_healthy.write_bytes(healthy_bytes)
+
+    def symlink_site():
+        idx = agent.SITE / "index.html"
+        idx.unlink()
+        idx.symlink_to(outside_healthy)
+
+    linked = agent.do_job("symlink-site", symlink_site)
+    assert linked["kept"] is False and linked["restored"] is True, linked
+    assert linked["healthy_after"] is True, linked
+    assert not (agent.SITE / "index.html").is_symlink()
+    assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
+    assert agent.run_checks()[0] is True
+
     # Pending markers are saved atomically: a crash mid-write used to
     # truncate pending.json in place, leaving torn JSON that read back
     # as "no markers" — every earlier order's anti-re-run record gone
