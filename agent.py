@@ -58,7 +58,12 @@ def read_ledger():
     if not LEDGER.exists():
         return []
     try:
-        text = LEDGER.read_text()
+        # errors="replace": a torn write can leave invalid UTF-8 in the
+        # ledger, and UnicodeDecodeError is not an OSError — one bad
+        # byte would crash stats()/the dashboard on every read forever.
+        # The damaged line fails JSON parsing below and is skipped;
+        # every intact entry still counts.
+        text = LEDGER.read_text(errors="replace")
     except OSError:
         # Unreadable ledger (directory in its place, permissions): the
         # dashboard must still serve and say what it can. Crashing here

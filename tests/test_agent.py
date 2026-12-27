@@ -435,6 +435,18 @@ def run():
     assert after["restore_failures"] == before["restore_failures"], after
     assert after["last_rewind_seconds"] == before["last_rewind_seconds"], after
     assert isinstance(after["last_rewind_seconds"], (int, float)), after
+
+    # Torn write: invalid UTF-8 in the ledger (crash mid-append) must
+    # not crash stats()/the dashboard on every read forever —
+    # UnicodeDecodeError is not an OSError. The damaged line is
+    # skipped; intact entries and counts survive.
+    before = agent.stats()
+    with agent.LEDGER.open("ab") as fh:
+        fh.write(b"\xff\xfe torn write\n")
+    after = agent.stats()
+    assert after["checkpoints"] == before["checkpoints"], after
+    assert after["rollbacks"] == before["rollbacks"], after
+    assert after["healthy"] is True, after
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 
