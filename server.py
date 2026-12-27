@@ -70,6 +70,7 @@ class Handler(BaseHTTPRequestHandler):
                 st = os.lstat(index)
                 body = (index.read_bytes()
                         if agent.stat.S_ISREG(st.st_mode)
+                        and st.st_nlink == 1
                         and st.st_size <= agent.MAX_INDEX_BYTES else None)
             except OSError:
                 body = None

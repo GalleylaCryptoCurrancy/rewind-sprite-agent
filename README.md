@@ -65,7 +65,11 @@ checks fail.
    itself is held to the same rule: a symlinked `snapshots/` or
    snapshot id fails closed, so a checkpoint is never written
    outside the agent and a restore never copies an outside tree in
-   as a checkpoint it did not take.
+   as a checkpoint it did not take. Hardlinks get no pass either:
+   a hardlinked index, ledger or marker temp is an alias wearing a
+   regular file's face, and writing it would truncate the outside
+   file sharing the inode — something no restore can undo — so the
+   gate, the checkpoint and the state files all refuse `nlink != 1`.
 
 The dashboard shows live numbers — checkpoints taken, jobs kept, rollbacks —
 and the full ledger. Two buttons demo the whole idea: *Safe edit* (kept) and

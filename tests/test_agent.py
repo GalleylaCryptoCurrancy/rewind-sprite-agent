@@ -615,6 +615,40 @@ def run():
     assert "POISONED" not in (agent.SITE / "index.html").read_text()
     assert agent.run_checks()[0] is True
     _shutil.rmtree(evil)
+
+    # A hardlink is an alias with a regular file's face: lstat and
+    # O_NOFOLLOW both pass it, so a hardlinked index.html passed the
+    # gate, checkpointed fine, and then break-site's write truncated
+    # the outside file sharing the inode — a restore cannot bring
+    # that back. Same alias on the ledger/pending tmp would append
+    # into / truncate an outside file. All must fail closed/soft and
+    # leave the outside file byte-identical.
+    victim = agent.ROOT / "victim.txt"
+    victim.write_bytes((agent.SITE / "index.html").read_bytes())
+    (agent.SITE / "index.html").unlink()
+    _os.link(victim, agent.SITE / "index.html")
+    assert agent.run_checks()[0] is False
+    assert agent.checkpoint("hardlinked site") is None
+    aborted_hl = agent.do_job("break-site", agent.job_break_site)
+    assert aborted_hl["aborted"] is True, aborted_hl
+    assert agent.REQUIRED_MARKER in victim.read_text()
+    (agent.SITE / "index.html").unlink()
+    (agent.SITE / "index.html").write_bytes(victim.read_bytes())
+    assert agent.run_checks()[0] is True
+    real_ledger = agent.LEDGER.read_bytes()
+    agent.LEDGER.unlink()
+    _os.link(victim, agent.LEDGER)
+    agent.log("checkpoint", id="must-not-append-outside")
+    assert agent.read_ledger() == []
+    assert agent.REQUIRED_MARKER in victim.read_text()
+    agent.LEDGER.unlink()
+    agent.LEDGER.write_bytes(real_ledger)
+    tmp = agent.PENDING.with_name(agent.PENDING.name + ".tmp")
+    _os.link(victim, tmp)
+    agent.write_pending("break-site", "o/r", 7005)
+    assert agent.REQUIRED_MARKER in victim.read_text()
+    assert agent.read_pending("o/r", 7005)["job"] == "break-site"
+    agent.clear_pending("o/r", 7005)
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

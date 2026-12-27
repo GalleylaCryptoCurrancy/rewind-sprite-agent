@@ -54,7 +54,11 @@ def _read_regular_text(path):
     except OSError:
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            # A hardlink is an alias with a regular file's face: type
+            # checks and O_NOFOLLOW both pass it, yet reading/writing
+            # it touches an inode that also lives outside the agent.
             return None
         with os.fdopen(fd, errors="replace") as fh:
             fd = None
@@ -76,7 +80,8 @@ def log(event, **fields):
         fd = os.open(LEDGER, os.O_WRONLY | os.O_CREAT | os.O_APPEND
                      | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                 raise OSError("ledger is not a regular file")
             with os.fdopen(fd, "a") as fh:
                 fd = None
@@ -142,9 +147,16 @@ def _reject_unsafe_tree(root):
         raise OSError(f"not a real directory: {root}")
     for dirpath, dirnames, filenames in os.walk(root):
         for name in dirnames + filenames:
-            mode = os.lstat(os.path.join(dirpath, name)).st_mode
-            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            st = os.lstat(os.path.join(dirpath, name))
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
                 raise OSError(f"non-regular file in tree: {name}")
+            if stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
+                # Hardlinked file: lstat sees a plain regular file, but
+                # the inode is shared with a path outside the tree.
+                # copytree would snapshot its content fine — then the
+                # job's write to the live file truncates the outside
+                # original too, and no restore can bring that back.
+                raise OSError(f"hardlinked file in tree: {name}")
 
 
 def _snapshots_dir(create=False):
@@ -322,6 +334,12 @@ def run_checks():
         st = os.lstat(index)
     except OSError:
         return False, ["site/index.html missing"]
+    if stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
+        # Hardlinked index: passes every type check, yet writing it
+        # (the demo jobs do) truncates the outside file sharing the
+        # inode. The gate and checkpoint agree: not our file alone,
+        # not a healthy site.
+        return False, ["site/index.html is hardlinked outside the site"]
     if not stat.S_ISREG(st.st_mode):
         # A FIFO/device in place of index.html: opening it for read
         # blocks until a writer appears — the gate would hang forever
@@ -431,14 +449,18 @@ def _save_pending_map(markers):
         # every later marker read/write lands outside the agent.
         # Drop anything non-regular, then create without following.
         try:
-            if not stat.S_ISREG(os.lstat(tmp).st_mode):
+            tmp_st = os.lstat(tmp)
+            if not stat.S_ISREG(tmp_st.st_mode) or tmp_st.st_nlink != 1:
+                # Hardlinked tmp: O_TRUNC would empty the outside
+                # file sharing the inode before the rename.
                 tmp.unlink()
         except FileNotFoundError:
             pass
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
                      | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                 raise OSError("pending tmp is not a regular file")
             with os.fdopen(fd, "w") as fh:
                 fd = None
