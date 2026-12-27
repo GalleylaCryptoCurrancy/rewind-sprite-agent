@@ -500,6 +500,18 @@ def run():
     assert not (agent.SITE / "leak.txt").exists()
     assert agent.run_checks()[0] is True
 
+    # A checkpoint id is not a path: ".." passed the old name check
+    # (Path("..").name == ".."), so SNAPSHOTS/".."/"site" resolved to
+    # the live site — restore copied the broken site onto itself,
+    # logged "restored" and returned True with the damage untouched.
+    # Only ids checkpoint() minted ("local-...") may restore.
+    agent.SNAPSHOTS.mkdir(exist_ok=True)
+    assert agent.restore("..") is False
+    assert agent.restore(".") is False
+    assert agent.restore("../site") is False
+    assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
+    assert agent.run_checks()[0] is True
+
     # Pending markers are saved atomically: a crash mid-write used to
     # truncate pending.json in place, leaving torn JSON that read back
     # as "no markers" — every earlier order's anti-re-run record gone

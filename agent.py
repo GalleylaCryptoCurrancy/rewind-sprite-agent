@@ -186,7 +186,12 @@ def restore(cid):
     # the live site first would turn a failed rewind into a destroyed
     # healthy site. Stage the copy beside the snapshots and swap only
     # once the replacement is complete on disk.
-    if not cid or Path(cid).name != cid:
+    if not cid or Path(cid).name != cid or not cid.startswith("local-"):
+        # Path("..").name is ".." — a name check alone lets ".." through,
+        # and SNAPSHOTS/".."/"site" is the live site itself: restore
+        # would copy the broken site onto itself, log "restored", and
+        # return True with the damage untouched. A local restore only
+        # ever accepts ids checkpoint() minted ("local-...").
         log("restore_failed", id=cid, reason="bad checkpoint id")
         return False
     src = SNAPSHOTS / cid / "site"
