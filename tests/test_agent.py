@@ -378,6 +378,22 @@ def run():
         agent.LEDGER.rmdir()
         agent.LEDGER = real_ledger
     assert agent.stats()["checkpoints"] == 9
+
+    # Restore must validate before it destroys: a snapshot whose site/
+    # is a plain file, or a directory with no index.html, is not a
+    # safety net. Deleting the live site first and discovering that
+    # afterwards turns a failed rewind into a destroyed healthy site.
+    healthy_bytes = (agent.SITE / "index.html").read_bytes()
+    bad_file = agent.SNAPSHOTS / "local-bad-file"
+    bad_file.mkdir(parents=True)
+    (bad_file / "site").write_text("not a directory")
+    assert agent.restore("local-bad-file") is False
+    assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
+    bad_empty = agent.SNAPSHOTS / "local-bad-empty" / "site"
+    bad_empty.mkdir(parents=True)
+    assert agent.restore("local-bad-empty") is False
+    assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
+    assert agent.run_checks()[0] is True
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

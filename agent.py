@@ -155,14 +155,25 @@ def restore(cid):
                 stderr=(proc.stderr or "").strip()[-300:])
             return False
         return True
-    src = SNAPSHOTS / cid / "site"
-    if not src.exists():
-        log("restore_failed", id=cid, reason="snapshot missing")
+    # Validate before destroying anything: a snapshot whose site/ is a
+    # plain file or has no index.html is not a safety net, and deleting
+    # the live site first would turn a failed rewind into a destroyed
+    # healthy site. Stage the copy beside the snapshots and swap only
+    # once the replacement is complete on disk.
+    if not cid or Path(cid).name != cid:
+        log("restore_failed", id=cid, reason="bad checkpoint id")
         return False
+    src = SNAPSHOTS / cid / "site"
+    if not src.is_dir() or not (src / "index.html").is_file():
+        log("restore_failed", id=cid, reason="snapshot missing/incomplete")
+        return False
+    staging = SNAPSHOTS / f".restore-{cid}-{int(time.time() * 1000)}"
     try:
+        shutil.copytree(src, staging)
         shutil.rmtree(SITE)
-        shutil.copytree(src, SITE)
+        staging.rename(SITE)
     except Exception as exc:
+        shutil.rmtree(staging, ignore_errors=True)
         log("restore_failed", id=cid, mode="local-dev", error=str(exc))
         return False
     log("restored", id=cid, mode="local-dev")
