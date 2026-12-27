@@ -414,6 +414,27 @@ def run():
     assert swapped["healthy_after"] is True, swapped
     assert (agent.SITE / "index.html").read_bytes() == healthy_bytes
     assert agent.run_checks()[0] is True
+
+    # Poisoned ledger fields: restored="yes" must not inflate the
+    # rollback count, a missing restored must not invent a failure,
+    # and a string seconds must never reach the dashboard face (it
+    # was rendered unescaped — a script tag in the ledger landed in
+    # the page). The last real measured duration still shows.
+    import json as _json
+    before = agent.stats()
+    with agent.LEDGER.open("a") as fh:
+        fh.write(_json.dumps({"ts": "x", "event": "job_rewound",
+                              "restored": "yes", "seconds": 1}) + "\n")
+        fh.write(_json.dumps({"ts": "x", "event": "job_rewound",
+                              "seconds": 2}) + "\n")
+        fh.write(_json.dumps({"ts": "x", "event": "job_rewound",
+                              "restored": True,
+                              "seconds": "<script>alert(1)</script>"}) + "\n")
+    after = agent.stats()
+    assert after["rollbacks"] == before["rollbacks"] + 1, after
+    assert after["restore_failures"] == before["restore_failures"], after
+    assert after["last_rewind_seconds"] == before["last_rewind_seconds"], after
+    assert isinstance(after["last_rewind_seconds"], (int, float)), after
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

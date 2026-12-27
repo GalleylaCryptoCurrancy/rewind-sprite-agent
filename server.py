@@ -77,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
                 checkpoints=s["checkpoints"], jobs_kept=s["jobs_kept"],
                 rollbacks=s["rollbacks"],
                 last_rewind=("—" if s["last_rewind_seconds"] is None
-                             else s["last_rewind_seconds"]),
+                             else html.escape(str(s["last_rewind_seconds"]))),
                 health="ALIVE" if s["healthy"] else "BROKEN",
                 health_class="ok" if s["healthy"] else "bad", rows=rows))
         else:

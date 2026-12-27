@@ -633,8 +633,21 @@ def poll_issues(repo):
 
 def stats():
     entries = read_ledger()
+    # Ledger fields are not trusted just because the line parsed: a
+    # torn/hand-edited entry with restored="yes" must not inflate the
+    # rollback count, one with no restored field must not invent a
+    # failure, and seconds is rendered on the dashboard face — a
+    # string there would be injected into the page as-is. Only the
+    # exact booleans and a plausible measured duration count.
     rewound = [e for e in entries
-               if e["event"] == "job_rewound" and e.get("restored")]
+               if e["event"] == "job_rewound" and e.get("restored") is True]
+    last_seconds = None
+    for e in reversed(rewound):
+        secs = e.get("seconds")
+        if isinstance(secs, (int, float)) and not isinstance(secs, bool) \
+                and 0 <= secs < 86400:
+            last_seconds = secs
+            break
     return {
         "checkpoints": sum(e["event"] == "checkpoint" for e in entries),
         "jobs_kept": sum(e["event"] == "job_kept" for e in entries),
@@ -642,11 +655,11 @@ def stats():
         # the dashboard face; failures are shown as failures.
         "rollbacks": len(rewound),
         "restore_failures": sum(
-            e["event"] == "job_rewound" and not e.get("restored")
+            e["event"] == "job_rewound" and e.get("restored") is False
             for e in entries),
         # Proof on the dashboard face: how long the last break -> rewind ->
         # healthy cycle actually took, measured, not claimed.
-        "last_rewind_seconds": rewound[-1].get("seconds") if rewound else None,
+        "last_rewind_seconds": last_seconds,
         "healthy": run_checks()[0],
         "on_sprite": on_sprite(),
         "entries": entries[-30:],
