@@ -338,6 +338,11 @@ def run():
     # They are skipped; the real counts do not move.
     with agent.LEDGER.open("a") as fh:
         fh.write('42\n{"no_event": true}\n["x"]\n{"event": 123}\nnot json\n')
+        # An event with no usable timestamp is not an entry either: the
+        # dashboard renders e["ts"] per row, so these would crash it —
+        # and a fake checkpoint/job_kept must not inflate the counts.
+        fh.write('{"event": "checkpoint"}\n{"event": "job_kept", "ts": 123}\n')
+    assert all(isinstance(e["ts"], str) for e in agent.read_ledger())
     s = agent.stats()
     assert s["checkpoints"] == 9 and s["jobs_kept"] == 3 and s["rollbacks"] == 5, s
     assert s["restore_failures"] == 1, s

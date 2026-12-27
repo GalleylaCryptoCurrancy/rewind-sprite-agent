@@ -61,8 +61,13 @@ def read_ledger():
         # Valid JSON is not necessarily a ledger entry: a torn write or
         # a hand-edited line (`42`, `{"no_event": true}`) must not crash
         # stats()/the dashboard on every read forever. Only dicts with a
-        # string event are entries; the rest is skipped, never guessed.
-        if isinstance(entry, dict) and isinstance(entry.get("event"), str):
+        # string event AND a string timestamp are entries — the dashboard
+        # renders e["ts"] for every entry, so an event without a usable
+        # ts would crash it (and inflate the counts) on every read.
+        # The rest is skipped, never guessed.
+        if isinstance(entry, dict) \
+                and isinstance(entry.get("event"), str) \
+                and isinstance(entry.get("ts"), str):
             out.append(entry)
     return out
 
