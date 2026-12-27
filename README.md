@@ -56,7 +56,12 @@ checks fail.
    still runs. And if a
    restore itself fails, that is escalated on the same issue — the
    record never claims a rewind that did not happen, and the dashboard
-   counts only restores that actually landed.
+   counts only restores that actually landed. The agent's own state
+   files get the same treatment as the site: ledger and pending
+   markers are only ever real regular files — a symlinked state file
+   is never followed out of the agent's directory, and a FIFO in
+   their place fails soft instead of hanging the job, the rewind
+   and the dashboard on one planted pipe.
 
 The dashboard shows live numbers — checkpoints taken, jobs kept, rollbacks —
 and the full ledger. Two buttons demo the whole idea: *Safe edit* (kept) and

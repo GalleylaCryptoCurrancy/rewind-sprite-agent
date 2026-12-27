@@ -551,6 +551,44 @@ def run():
         agent.PENDING.name + ".tmp")).exists()
     agent.clear_pending("o/r", 7001)
     assert agent.read_pending("o/r", 7001) is None
+
+    # State files are never followed or hung on: a symlinked
+    # pending.json.tmp used to truncate its target on save and then
+    # be renamed into place as pending.json itself; a symlinked
+    # ledger appended into its target; a FIFO ledger blocked log()
+    # forever under JOB_LOCK. All three must fail soft, leave the
+    # outside file untouched, and keep the agent working.
+    outside_state = agent.ROOT / "outside-state.txt"
+    outside_state.write_text("IMPORTANT")
+    agent.PENDING.with_name(agent.PENDING.name + ".tmp").symlink_to(
+        outside_state)
+    agent.write_pending("break-site", "o/r", 7003)
+    assert outside_state.read_text() == "IMPORTANT"
+    assert not agent.PENDING.is_symlink()
+    assert agent.read_pending("o/r", 7003)["job"] == "break-site"
+    agent.clear_pending("o/r", 7003)
+    real_ledger = agent.LEDGER.read_bytes()
+    agent.LEDGER.unlink()
+    agent.LEDGER.symlink_to(outside_state)
+    agent.log("checkpoint", id="must-not-land-outside")
+    assert outside_state.read_text() == "IMPORTANT"
+    assert agent.read_ledger() == []
+    agent.LEDGER.unlink()
+    _os.mkfifo(agent.LEDGER)
+    agent.log("checkpoint", id="must-not-hang")  # returns, no writer
+    assert agent.read_ledger() == []
+    assert agent.stats()["healthy"] is True
+    agent.LEDGER.unlink()
+    agent.LEDGER.write_bytes(real_ledger)
+    assert agent.stats()["checkpoints"] > 0
+    # A FIFO pending.json reads as no markers and the next save
+    # replaces the pipe with a real file instead of hanging.
+    _os.mkfifo(agent.PENDING)
+    assert agent.read_pending("o/r", 7004) is None
+    agent.write_pending("safe-edit", "o/r", 7004)
+    assert not agent.PENDING.is_symlink()
+    assert agent.read_pending("o/r", 7004)["job"] == "safe-edit"
+    agent.clear_pending("o/r", 7004)
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

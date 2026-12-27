@@ -41,11 +41,49 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _read_regular_text(path):
+    """Read a state file only if it is a real regular file. Opening a
+    FIFO blocks until a writer appears and a symlink silently reads
+    (or, on the write side, corrupts) whatever it points at — the
+    ledger and pending markers are state the agent must never hang
+    on or follow out of its own directory. O_NOFOLLOW refuses links,
+    O_NONBLOCK refuses to wait on a FIFO, fstat confirms regular.
+    Returns None when missing/unreadable/not regular."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, errors="replace") as fh:
+            fd = None
+            return fh.read()
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def log(event, **fields):
     entry = {"ts": now(), "event": event, **fields}
     try:
-        with LEDGER.open("a") as fh:
-            fh.write(json.dumps(entry) + "\n")
+        # Same gate as _read_regular_text, write side: appending to a
+        # symlinked ledger corrupts the target, and opening a FIFO
+        # ledger blocks forever under JOB_LOCK — the job, the rewind
+        # and the dashboard all hang on one planted pipe.
+        fd = os.open(LEDGER, os.O_WRONLY | os.O_CREAT | os.O_APPEND
+                     | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("ledger is not a regular file")
+            with os.fdopen(fd, "a") as fh:
+                fd = None
+                fh.write(json.dumps(entry) + "\n")
+        finally:
+            if fd is not None:
+                os.close(fd)
     except OSError:
         # Unwritable ledger (directory in its place, disk full): losing
         # a local line must not kill the job, the poll loop, or the
@@ -57,19 +95,15 @@ def log(event, **fields):
 
 
 def read_ledger():
-    if not LEDGER.exists():
-        return []
-    try:
-        # errors="replace": a torn write can leave invalid UTF-8 in the
-        # ledger, and UnicodeDecodeError is not an OSError — one bad
-        # byte would crash stats()/the dashboard on every read forever.
-        # The damaged line fails JSON parsing below and is skipped;
-        # every intact entry still counts.
-        text = LEDGER.read_text(errors="replace")
-    except OSError:
-        # Unreadable ledger (directory in its place, permissions): the
-        # dashboard must still serve and say what it can. Crashing here
-        # would take stats()/the dashboard down on every read forever.
+    # errors="replace" (in _read_regular_text): a torn write can leave
+    # invalid UTF-8 in the ledger, and UnicodeDecodeError is not an
+    # OSError — one bad byte would crash stats()/the dashboard on
+    # every read forever. The damaged line fails JSON parsing below
+    # and is skipped; every intact entry still counts. A missing,
+    # unreadable, symlinked or FIFO ledger reads as empty: the
+    # dashboard must still serve and say what it can, never hang.
+    text = _read_regular_text(LEDGER)
+    if text is None:
         return []
     out = []
     for line in text.splitlines():
@@ -331,8 +365,11 @@ def _pending_map():
     enough: a second order overwrote the first order's marker, and if
     the first verdict never landed, that job could re-run forever.
     The legacy single-marker format is still read."""
+    text = _read_regular_text(PENDING)
+    if text is None:
+        return {}
     try:
-        data = json.loads(PENDING.read_text())
+        data = json.loads(text)
     except Exception:
         return {}
     if not isinstance(data, dict):
@@ -354,10 +391,29 @@ def _save_pending_map(markers):
     # one, never half of either.
     tmp = PENDING.with_name(PENDING.name + ".tmp")
     try:
-        with tmp.open("w") as fh:
-            fh.write(json.dumps(markers))
-            fh.flush()
-            os.fsync(fh.fileno())
+        # A planted symlink/FIFO at the tmp name must not be followed:
+        # open("w") through a link truncates its target, and the
+        # rename then installs the link itself as pending.json, so
+        # every later marker read/write lands outside the agent.
+        # Drop anything non-regular, then create without following.
+        try:
+            if not stat.S_ISREG(os.lstat(tmp).st_mode):
+                tmp.unlink()
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                     | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("pending tmp is not a regular file")
+            with os.fdopen(fd, "w") as fh:
+                fd = None
+                fh.write(json.dumps(markers))
+                fh.flush()
+                os.fsync(fh.fileno())
+        finally:
+            if fd is not None:
+                os.close(fd)
         os.replace(tmp, PENDING)
     except Exception:
         tmp.unlink(missing_ok=True)
