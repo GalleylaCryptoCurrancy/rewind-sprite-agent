@@ -333,6 +333,11 @@ def run():
     assert poisoned[0]["kept"] is True, poisoned
     assert agent.run_checks()[0] is True
 
+    # Poison ledger: valid-JSON lines that are not entries (torn write,
+    # hand edit) must not crash stats()/the dashboard on every read.
+    # They are skipped; the real counts do not move.
+    with agent.LEDGER.open("a") as fh:
+        fh.write('42\n{"no_event": true}\n["x"]\n{"event": 123}\nnot json\n')
     s = agent.stats()
     assert s["checkpoints"] == 9 and s["jobs_kept"] == 3 and s["rollbacks"] == 5, s
     assert s["restore_failures"] == 1, s

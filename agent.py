@@ -52,11 +52,18 @@ def read_ledger():
     out = []
     for line in LEDGER.read_text().splitlines():
         line = line.strip()
-        if line:
-            try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                pass
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        # Valid JSON is not necessarily a ledger entry: a torn write or
+        # a hand-edited line (`42`, `{"no_event": true}`) must not crash
+        # stats()/the dashboard on every read forever. Only dicts with a
+        # string event are entries; the rest is skipped, never guessed.
+        if isinstance(entry, dict) and isinstance(entry.get("event"), str):
+            out.append(entry)
     return out
 
 
