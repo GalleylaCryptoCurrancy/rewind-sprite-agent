@@ -759,6 +759,24 @@ def run():
             head_only=False: sent.append((code, head_only))
         handler.do_HEAD()
         assert sent == [(want, True)], (raw, sent)
+    # Threaded dashboard: a job POST must not block GET/HEAD, and
+    # concurrent demo clicks must not both slip past the cooldown
+    # brake — exactly one of N simultaneous attempts is allowed.
+    import threading as _threading
+    from http.server import ThreadingHTTPServer as _THS
+    assert issubclass(_THS, object) and server.ThreadingHTTPServer is _THS
+    _os.environ["REWIND_DEMO_COOLDOWN_SECONDS"] = "30"
+    server._last_demo_job = None
+    _results = []
+    _threads = [_threading.Thread(
+        target=lambda: _results.append(
+            server.demo_cooldown_retry(now=2000.0)))
+        for _ in range(16)]
+    for _t in _threads: _t.start()
+    for _t in _threads: _t.join()
+    assert _results.count(None) == 1, _results
+    del _os.environ["REWIND_DEMO_COOLDOWN_SECONDS"]
+    server._last_demo_job = None
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

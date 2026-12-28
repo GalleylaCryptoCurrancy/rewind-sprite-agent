@@ -5,7 +5,7 @@ import json
 import os
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import agent
 
@@ -17,6 +17,7 @@ import agent
 # recording). In-memory on purpose: a Sprite restore reverts the
 # disk anyway, and the brake only has to stop a request loop.
 _last_demo_job = None
+_cooldown_lock = threading.Lock()
 
 
 def demo_cooldown_retry(now=None):
@@ -31,10 +32,14 @@ def demo_cooldown_retry(now=None):
     if window <= 0:
         return None
     now = time.monotonic() if now is None else now
-    if _last_demo_job is not None and now - _last_demo_job < window:
-        return window - (now - _last_demo_job)
-    _last_demo_job = now
-    return None
+    # Check-and-record must be atomic: the dashboard is threaded, so
+    # two judges clicking at once must not both slip past the brake
+    # and churn two checkpoints in one window.
+    with _cooldown_lock:
+        if _last_demo_job is not None and now - _last_demo_job < window:
+            return window - (now - _last_demo_job)
+        _last_demo_job = now
+        return None
 
 PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -241,4 +246,9 @@ if __name__ == "__main__":
                          daemon=True).start()
         print(f"Polling {repo} every {interval}s for rewind orders")
     print(f"Rewind dashboard on :{port} (on_sprite={agent.on_sprite()})")
-    HTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    # Threaded: a demo job POST runs checkpoint -> job -> restore for
+    # seconds; on a single-threaded server the dashboard and HEAD
+    # health probes queue behind it and a live demo reads as dead.
+    # Jobs themselves stay serialized by agent.JOB_LOCK, and the
+    # cooldown brake is lock-guarded above.
+    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
