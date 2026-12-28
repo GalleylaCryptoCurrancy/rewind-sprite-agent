@@ -193,8 +193,17 @@ def parse_checkpoint_id(stdout):
     with the risky job run anyway and the restore doomed. Only a
     real v<N> token counts (the highest: ids are sequential, so the
     one just created is the newest mentioned); no such token means
-    no verified checkpoint, and the job must not run."""
-    versions = [int(n) for n in re.findall(r"\bv(\d+)\b", stdout or "")]
+    no verified checkpoint, and the job must not run. A dotted
+    version is not an id: this CLI family speaks v1.2.3 (the
+    --history filter), and a banner like "sprite-env v10.2.1" ahead
+    of "Created checkpoint v3" used to parse as checkpoint v10 —
+    a safety net that was never taken, outranking the real v3.
+    So v<N> must stand alone: not glued to a word, hyphen or dot
+    before it, and not followed by ".<digit>" (a sentence-ending
+    period after the id is still fine)."""
+    versions = [int(n) for n in re.findall(
+        r"(?<![A-Za-z0-9_.-])v(\d+)(?![A-Za-z0-9_-])(?!\.\d)",
+        stdout or "")]
     return f"v{max(versions)}" if versions else None
 
 

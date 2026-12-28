@@ -23,8 +23,10 @@ checks fail.
 ## How it works
 
 1. **Checkpoint** — `sprite-env checkpoints create` before every job. The
-   returned id must parse as a real sequential `v<N>` id; success chatter
-   with no verifiable id counts as no checkpoint, and the job does not run.
+   returned id must parse as a real sequential `v<N>` id (a dotted
+   version banner like `v10.2.1` is not an id and never outranks the
+   real one); success chatter with no verifiable id counts as no
+   checkpoint, and the job does not run.
 2. **Risky job** — e.g. rewrite the site the agent maintains.
 3. **Deterministic gate** — required markers present, structure intact, no
    banned content, sane size. A job that crashes mid-mutation counts as a

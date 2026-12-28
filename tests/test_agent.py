@@ -131,6 +131,13 @@ def run():
     assert agent.parse_checkpoint_id("Created v12 in 300ms\n") == "v12"
     assert agent.parse_checkpoint_id('{"id": "v3", "ok": true}') == "v3"
     assert agent.parse_checkpoint_id("Checkpoint created successfully.") is None
+    # A dotted version banner is not a checkpoint id: v10.2.1 used to
+    # outrank the real v3 and the job ran on a phantom safety net.
+    assert agent.parse_checkpoint_id(
+        "sprite-env v10.2.1\nCreated checkpoint v3\n") == "v3"
+    assert agent.parse_checkpoint_id("history v1.2.3") is None
+    assert agent.parse_checkpoint_id("Created v12.") == "v12"
+    assert agent.parse_checkpoint_id("api-v9 checkpoint v3") == "v3"
     assert agent.parse_checkpoint_id("") is None
     assert agent.parse_checkpoint_id(None) is None
     # Success exit but no verifiable id = no checkpoint = job aborted,
