@@ -912,6 +912,32 @@ def run():
         assert len(_json.dumps(_after)) < 200_000
     finally:
         agent.LEDGER.write_bytes(_real_ledger_bytes)
+    # A huge ledger must not become a huge dashboard either: the
+    # ledger only grows, and stats() used to read the whole file and
+    # every entry into memory on every public request. Streaming
+    # keeps counts exact over the whole file while only the last 30
+    # entries are held — and an oversized line is drained to its
+    # newline so the entry after it still counts.
+    _before = agent.stats()
+    with agent.LEDGER.open("a") as _fh:
+        for _i in range(20000):
+            _fh.write(_json.dumps({
+                "ts": "2026-12-29T00:00:00+00:00",
+                "event": "checkpoint", "id": f"v{_i}"}) + "\n")
+        _fh.write("x" * 2_000_000 + "\n")
+        _fh.write(_json.dumps({
+            "ts": "2026-12-29T00:00:01+00:00",
+            "event": "job_kept"}) + "\n")
+    try:
+        _after = agent.stats()
+        assert _after["checkpoints"] == _before["checkpoints"] + 20000
+        assert _after["jobs_kept"] == _before["jobs_kept"] + 1
+        assert len(_after["entries"]) == 30
+        assert _after["entries"][-1]["event"] == "job_kept"
+        assert len(server.render_dashboard(_after)) < 200_000
+        assert len(_json.dumps(_after)) < 200_000
+    finally:
+        agent.LEDGER.write_bytes(_real_ledger_bytes)
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

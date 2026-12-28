@@ -77,6 +77,13 @@ checks fail.
    file sharing the inode — something no restore can undo — so the
    gate, the checkpoint and the state files all refuse `nlink != 1`.
 
+The ledger is read by streaming, never whole: it only grows, and the
+public dashboard reads it on every request, so counts stay exact over
+the entire file while only the last 30 entries are ever held in
+memory — a long Hack-mas (or a planted giant ledger) cannot OOM the
+demo, and an oversized line is drained to its newline so the entries
+after it still count.
+
 The dashboard shows live numbers — checkpoints taken, jobs kept, rollbacks,
 last rewind time, site health — the four-step loop, and the ledger in plain
 words. An honest mode badge says where it is running: on a Sprite the

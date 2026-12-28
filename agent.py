@@ -17,6 +17,7 @@ Design rules (learned from last year's winners):
 """
 import json
 import os
+from collections import deque
 import re
 import shutil
 import stat
@@ -50,7 +51,7 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _read_regular_text(path):
+def _read_regular_text(path, max_bytes=None):
     """Read a state file only if it is a real regular file. Opening a
     FIFO blocks until a writer appears and a symlink silently reads
     (or, on the write side, corrupts) whatever it points at — the
@@ -68,6 +69,11 @@ def _read_regular_text(path):
             # A hardlink is an alias with a regular file's face: type
             # checks and O_NOFOLLOW both pass it, yet reading/writing
             # it touches an inode that also lives outside the agent.
+            return None
+        if max_bytes is not None and st.st_size > max_bytes:
+            # A state file far past any size its writer produces is
+            # planted/torn, not state: reading it whole on every
+            # poll would let one file OOM the agent.
             return None
         with os.fdopen(fd, errors="replace") as fh:
             fd = None
@@ -108,47 +114,68 @@ def log(event, **fields):
     return entry
 
 
+def _iter_ledger_entries():
+    """Stream ledger entries one bounded line at a time.
+
+    The ledger only ever grows (every job/poll appends), and the
+    public dashboard reads it on every request — reading the whole
+    file into memory (and every entry into a list) meant a long
+    Hack-mas, or one planted multi-hundred-MB ledger, OOMs the demo
+    on every hit. Streaming with a per-line cap keeps memory flat
+    however large the file gets; an oversized line is drained in
+    chunks to its newline so the entries after it still count.
+    errors="replace": a torn write can leave invalid UTF-8, and
+    UnicodeDecodeError is not an OSError — one bad byte must not
+    crash the dashboard forever; the damaged line just fails JSON
+    parsing and is skipped. Missing/unreadable/symlinked/FIFO/
+    hardlinked ledger yields nothing: serve what can be proven."""
+    try:
+        fd = os.open(LEDGER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return
+        with os.fdopen(fd, errors="replace") as fh:
+            fd = None
+            while True:
+                line = fh.readline(MAX_LEDGER_LINE_CHARS + 2)
+                if not line:
+                    break
+                if len(line) > MAX_LEDGER_LINE_CHARS and not line.endswith("\n"):
+                    # Oversized line: drain to its newline in bounded
+                    # chunks instead of holding it whole, then resync
+                    # on the next entry.
+                    while True:
+                        chunk = fh.readline(65536)
+                        if not chunk or chunk.endswith("\n"):
+                            break
+                    continue
+                line = line.strip()
+                if not line or len(line) > MAX_LEDGER_LINE_CHARS:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                # Valid JSON is not necessarily a ledger entry: a torn
+                # write or hand-edited line (`42`, `{"no_event": true}`)
+                # must not crash stats()/the dashboard. Only dicts with
+                # a string event AND a string timestamp are entries.
+                if isinstance(entry, dict) \
+                        and isinstance(entry.get("event"), str) \
+                        and isinstance(entry.get("ts"), str):
+                    yield entry
+    except OSError:
+        return
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def read_ledger():
-    # errors="replace" (in _read_regular_text): a torn write can leave
-    # invalid UTF-8 in the ledger, and UnicodeDecodeError is not an
-    # OSError — one bad byte would crash stats()/the dashboard on
-    # every read forever. The damaged line fails JSON parsing below
-    # and is skipped; every intact entry still counts. A missing,
-    # unreadable, symlinked or FIFO ledger reads as empty: the
-    # dashboard must still serve and say what it can, never hang.
-    text = _read_regular_text(LEDGER)
-    if text is None:
-        return []
-    out = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if len(line) > MAX_LEDGER_LINE_CHARS:
-            # One giant line (torn append, planted entry with a
-            # multi-MB error/failures field) was parsed, kept in
-            # entries[-30:], and re-rendered into the dashboard
-            # and /stats.json on every request — a 10 MB page from
-            # one line, forever. Oversized is not a ledger entry
-            # anyone wrote on purpose; skip it like a torn line.
-            # Normal entries around it still count.
-            continue
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        # Valid JSON is not necessarily a ledger entry: a torn write or
-        # a hand-edited line (`42`, `{"no_event": true}`) must not crash
-        # stats()/the dashboard on every read forever. Only dicts with a
-        # string event AND a string timestamp are entries — the dashboard
-        # renders e["ts"] for every entry, so an event without a usable
-        # ts would crash it (and inflate the counts) on every read.
-        # The rest is skipped, never guessed.
-        if isinstance(entry, dict) \
-                and isinstance(entry.get("event"), str) \
-                and isinstance(entry.get("ts"), str):
-            out.append(entry)
-    return out
+    return list(_iter_ledger_entries())
 
 
 # ---------------------------------------------------------------- checkpoints
@@ -466,7 +493,9 @@ def _pending_map():
     enough: a second order overwrote the first order's marker, and if
     the first verdict never landed, that job could re-run forever.
     The legacy single-marker format is still read."""
-    text = _read_regular_text(PENDING)
+    # Markers are ~100 bytes per issue; 1 MB is ~10k issues. Past
+    # that it is not a marker map anyone wrote.
+    text = _read_regular_text(PENDING, max_bytes=1_000_000)
     if text is None:
         return {}
     try:
@@ -878,37 +907,49 @@ def poll_issues(repo):
 
 
 def stats():
-    entries = read_ledger()
+    # Aggregate while streaming: counts stay exact over the whole
+    # ledger, but only the last 30 entries are ever held — the
+    # dashboard must not load a Hack-mas worth of ledger (or a
+    # planted giant one) into memory on every public request.
     # Ledger fields are not trusted just because the line parsed: a
     # torn/hand-edited entry with restored="yes" must not inflate the
     # rollback count, one with no restored field must not invent a
     # failure, and seconds is rendered on the dashboard face — a
     # string there would be injected into the page as-is. Only the
     # exact booleans and a plausible measured duration count.
-    rewound = [e for e in entries
-               if e["event"] == "job_rewound" and e.get("restored") is True]
+    checkpoints = jobs_kept = rollbacks = restore_failures = 0
     last_seconds = None
-    for e in reversed(rewound):
-        secs = e.get("seconds")
-        if isinstance(secs, (int, float)) and not isinstance(secs, bool) \
-                and 0 <= secs < 86400:
-            last_seconds = secs
-            break
+    recent = deque(maxlen=30)
+    for e in _iter_ledger_entries():
+        recent.append(e)
+        event = e["event"]
+        if event == "checkpoint":
+            checkpoints += 1
+        elif event == "job_kept":
+            jobs_kept += 1
+        elif event == "job_rewound":
+            if e.get("restored") is True:
+                rollbacks += 1
+                secs = e.get("seconds")
+                if isinstance(secs, (int, float)) \
+                        and not isinstance(secs, bool) \
+                        and 0 <= secs < 86400:
+                    last_seconds = secs
+            elif e.get("restored") is False:
+                restore_failures += 1
     return {
-        "checkpoints": sum(e["event"] == "checkpoint" for e in entries),
-        "jobs_kept": sum(e["event"] == "job_kept" for e in entries),
+        "checkpoints": checkpoints,
+        "jobs_kept": jobs_kept,
         # Only a restore that actually happened counts as a rollback on
         # the dashboard face; failures are shown as failures.
-        "rollbacks": len(rewound),
-        "restore_failures": sum(
-            e["event"] == "job_rewound" and e.get("restored") is False
-            for e in entries),
+        "rollbacks": rollbacks,
+        "restore_failures": restore_failures,
         # Proof on the dashboard face: how long the last break -> rewind ->
         # healthy cycle actually took, measured, not claimed.
         "last_rewind_seconds": last_seconds,
         "healthy": run_checks()[0],
         "on_sprite": on_sprite(),
-        "entries": entries[-30:],
+        "entries": list(recent),
     }
 
 
