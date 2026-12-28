@@ -728,6 +728,15 @@ def run():
     assert server.demo_cooldown_retry(now=1030.0) is None
     _os.environ["REWIND_DEMO_COOLDOWN_SECONDS"] = "0"
     assert server.demo_cooldown_retry(now=1030.0) is None
+    # nan/inf parse as floats but are not windows: nan disabled the
+    # brake entirely, inf locked the demo forever. Both fall back
+    # to the default 30s window.
+    for bad in ("nan", "inf", "-inf"):
+        _os.environ["REWIND_DEMO_COOLDOWN_SECONDS"] = bad
+        server._last_demo_job = None
+        assert server.demo_cooldown_retry(now=2000.0) is None
+        retry = server.demo_cooldown_retry(now=2001.0)
+        assert retry is not None and 0 < retry <= 30, (bad, retry)
     del _os.environ["REWIND_DEMO_COOLDOWN_SECONDS"]
     server._last_demo_job = None
     # Shared demo links arrive with tracking parameters attached:

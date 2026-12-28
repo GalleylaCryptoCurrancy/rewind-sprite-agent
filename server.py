@@ -2,6 +2,7 @@
 """Rewind dashboard — stdlib only, serves on the Sprite's public URL."""
 import html
 import json
+import math
 import os
 import threading
 import time
@@ -28,6 +29,11 @@ def demo_cooldown_retry(now=None):
     try:
         window = float(os.environ.get("REWIND_DEMO_COOLDOWN_SECONDS", "30"))
     except ValueError:
+        window = 30.0
+    # float() also parses nan/inf: nan comparisons are all False, so
+    # the brake silently never engages; inf engages once and locks
+    # the demo forever. Neither is a window anyone meant to set.
+    if not math.isfinite(window):
         window = 30.0
     if window <= 0:
         return None
