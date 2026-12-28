@@ -79,7 +79,11 @@ words. An honest mode badge says where it is running: on a Sprite the
 checkpoints are whole-disk; in local dev they are local snapshots, labelled
 `local-dev`, never dressed up as the real thing. Two buttons demo the whole
 idea: *Safe edit* (kept) and *Break my site* (the agent wrecks its own page,
-checks fail, it rewinds, the page is back).
+checks fail, it rewinds, the page is back). The buttons are public on
+purpose, so they carry a brake: one demo job per 30 seconds
+(`REWIND_DEMO_COOLDOWN_SECONDS`, 0 disables locally) — a spam loop gets
+HTTP 429 instead of churning checkpoints and flooding the ledger, and
+refused attempts never extend the window.
 
 ## Run it
 

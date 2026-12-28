@@ -679,6 +679,19 @@ def run():
         "last_rewind_seconds": None, "healthy": True, "on_sprite": True,
         "entries": []})
     assert "Running on a Sprite" in sprite_page
+    # Public demo buttons need a brake: first job runs, a spam loop
+    # inside the window is refused, refused attempts do not extend
+    # the window, and after it the demo opens again.
+    _os.environ["REWIND_DEMO_COOLDOWN_SECONDS"] = "30"
+    server._last_demo_job = None
+    assert server.demo_cooldown_retry(now=1000.0) is None
+    assert 0 < server.demo_cooldown_retry(now=1001.0) <= 30
+    assert server.demo_cooldown_retry(now=1029.0) is not None
+    assert server.demo_cooldown_retry(now=1030.0) is None
+    _os.environ["REWIND_DEMO_COOLDOWN_SECONDS"] = "0"
+    assert server.demo_cooldown_retry(now=1030.0) is None
+    del _os.environ["REWIND_DEMO_COOLDOWN_SECONDS"]
+    server._last_demo_job = None
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

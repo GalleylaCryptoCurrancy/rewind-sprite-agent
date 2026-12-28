@@ -9,6 +9,33 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import agent
 
+# The demo buttons are public on purpose — judges should be able to
+# break the site themselves. Public also means spammable: without a
+# brake, a loop of POSTs churns checkpoints and floods the ledger.
+# One demo job per cooldown window; GitHub orders are owner-gated
+# and unaffected. REWIND_DEMO_COOLDOWN_SECONDS=0 disables (local
+# recording). In-memory on purpose: a Sprite restore reverts the
+# disk anyway, and the brake only has to stop a request loop.
+_last_demo_job = None
+
+
+def demo_cooldown_retry(now=None):
+    """Seconds until the next demo job may run, or None if allowed
+    (recording this run). A refused attempt does not extend the
+    window, so hammering cannot lock the demo forever."""
+    global _last_demo_job
+    try:
+        window = float(os.environ.get("REWIND_DEMO_COOLDOWN_SECONDS", "30"))
+    except ValueError:
+        window = 30.0
+    if window <= 0:
+        return None
+    now = time.monotonic() if now is None else now
+    if _last_demo_job is not None and now - _last_demo_job < window:
+        return window - (now - _last_demo_job)
+    _last_demo_job = now
+    return None
+
 PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rewind — the agent that rewinds itself</title>
@@ -140,6 +167,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/job/"):
             name = self.path.split("/", 2)[2]
             if name in agent.JOBS:
+                retry = demo_cooldown_retry()
+                if retry is not None:
+                    body = (f"Demo cooldown: one job at a time, "
+                            f"try again in {retry:.0f}s.").encode()
+                    self.send_response(429)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Retry-After", str(int(retry) + 1))
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 result = agent.do_job(name, agent.JOBS[name],
                                       repo=os.environ.get("REWIND_REPO"),
                                       issue=os.environ.get("REWIND_ISSUE"))
