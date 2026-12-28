@@ -138,15 +138,24 @@ def route_path(raw):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, body, ctype="text/html; charset=utf-8", code=200):
+    def _send(self, body, ctype="text/html; charset=utf-8", code=200,
+              head_only=False):
         data = body.encode() if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        if not head_only:
+            self.wfile.write(data)
 
-    def do_GET(self):
+    def do_HEAD(self):
+        # Health checks and link previews probe with HEAD; without
+        # this they got 501 and read a live demo as dead. Same
+        # routing and headers as GET, no body — and HEAD never
+        # runs a job, so it cannot churn checkpoints.
+        self.do_GET(head_only=True)
+
+    def do_GET(self, head_only=False):
         path = route_path(self.path)
         if path == "/site":
             index = agent.SITE / "index.html"
@@ -166,13 +175,16 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 body = None
             self._send(body if body is not None else b"gone",
-                       code=200 if body is not None else 500)
+                       code=200 if body is not None else 500,
+                       head_only=head_only)
         elif path == "/stats.json":
-            self._send(json.dumps(agent.stats()), "application/json")
+            self._send(json.dumps(agent.stats()), "application/json",
+                       head_only=head_only)
         elif path in ("/", "/index.html"):
-            self._send(render_dashboard(agent.stats()))
+            self._send(render_dashboard(agent.stats()),
+                       head_only=head_only)
         else:
-            self._send("not found", code=404)
+            self._send("not found", code=404, head_only=head_only)
 
     def do_POST(self):
         path = route_path(self.path)

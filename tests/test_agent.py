@@ -742,11 +742,23 @@ def run():
         handler = server.Handler.__new__(server.Handler)
         handler.path = raw
         sent = []
-        handler._send = lambda body, ctype="text/html", code=200: \
-            sent.append(code)
+        handler._send = lambda body, ctype="text/html", code=200, \
+            head_only=False: sent.append((code, head_only))
         handler.do_GET()
-        assert sent == [want], (raw, sent)
+        assert sent == [(want, False)], (raw, sent)
     assert server.route_path("/job/break-site?ref=x") == "/job/break-site"
+    # Health checks / link previews probe with HEAD: it used to get
+    # 501 and read a live demo as dead. HEAD mirrors GET routing and
+    # headers with no body, and never runs a job.
+    for raw, want in (("/", 200), ("/site", 200), ("/stats.json", 200),
+                      ("/nope", 404), ("/job/break-site", 404)):
+        handler = server.Handler.__new__(server.Handler)
+        handler.path = raw
+        sent = []
+        handler._send = lambda body, ctype="text/html", code=200, \
+            head_only=False: sent.append((code, head_only))
+        handler.do_HEAD()
+        assert sent == [(want, True)], (raw, sent)
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 
