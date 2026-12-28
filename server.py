@@ -65,8 +65,11 @@ def _detail(entry):
     everything this returns; unknown fields never reach the page."""
     parts = []
     for key in ("name", "job", "checkpoint", "id", "repo", "issue",
-                "restored", "healthy_after", "seconds", "error"):
-        if key in entry:
+                "restored", "healthy_after", "seconds", "error", "reason"):
+        # None means "not attached" (e.g. a local demo job with no
+        # GitHub issue) — the reason says that in words; repo=None
+        # on the dashboard face reads like a broken integration.
+        if key in entry and entry[key] is not None:
             parts.append(f"{key}={entry[key]}")
     failures = entry.get("failures") or entry.get("failures_after")
     if isinstance(failures, list) and failures:

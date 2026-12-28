@@ -8,6 +8,8 @@ the checkpoint ledger as proof.
 
 Built for **Fly.io Hack-mas 2026** (Dec 26 2026 – Jan 1 2027).
 
+![Rewind dashboard after a break-site job was rewound and a safe edit kept](demo-dashboard.png)
+
 ## Why
 
 Coding agents break things. The usual answer is "be careful". Sprites offer a

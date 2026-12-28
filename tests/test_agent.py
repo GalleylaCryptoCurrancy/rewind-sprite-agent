@@ -664,6 +664,16 @@ def run():
     assert "<script>x</script>" not in page and "&lt;script&gt;" in page
     assert "<b>broken</b>" not in page and "nope" not in page
     assert "checkpoint=local-1" in page and "Deterministic gate" in page
+    # A local demo job has no GitHub issue attached: the ledger face
+    # says why in words, never repo=None/issue=None.
+    local_page = server.render_dashboard({
+        "checkpoints": 1, "jobs_kept": 0, "rollbacks": 1,
+        "last_rewind_seconds": 0.0, "healthy": True, "on_sprite": False,
+        "entries": [{"ts": "2026-12-28T00:00:00+00:00",
+                     "event": "github_comment_skipped", "repo": None,
+                     "issue": None, "reason": "no gateway/repo/issue"}]})
+    assert "repo=None" not in local_page and "issue=None" not in local_page
+    assert "reason=no gateway/repo/issue" in local_page
     sprite_page = server.render_dashboard({
         "checkpoints": 0, "jobs_kept": 0, "rollbacks": 0,
         "last_rewind_seconds": None, "healthy": True, "on_sprite": True,
