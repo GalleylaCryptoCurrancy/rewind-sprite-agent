@@ -22,7 +22,9 @@ checks fail.
 
 ## How it works
 
-1. **Checkpoint** — `sprite-env checkpoints create` before every job.
+1. **Checkpoint** — `sprite-env checkpoints create` before every job. The
+   returned id must parse as a real sequential `v<N>` id; success chatter
+   with no verifiable id counts as no checkpoint, and the job does not run.
 2. **Risky job** — e.g. rewrite the site the agent maintains.
 3. **Deterministic gate** — required markers present, structure intact, no
    banned content, sane size. A job that crashes mid-mutation counts as a
@@ -101,3 +103,8 @@ Off-Sprite, checkpoints fall back to local directory snapshots and are
 labelled `local-dev` in the ledger — the real thing uses Sprite checkpoints.
 Set `REWIND_REPO=owner/repo` and `REWIND_ISSUE=N` to report on a GitHub issue
 through the connector.
+
+On the Sprite, register the dashboard as a service (`sprite-env services`),
+not a hand-started process: a restore restarts the environment and only
+services come back from their on-disk definitions — a manually started
+dashboard would rewind itself out of existence on the first rollback.

@@ -123,6 +123,37 @@ def run():
     assert aborted["checkpoint"] is None and aborted["healthy_after"] is True
     assert (agent.SITE / "index.html").read_bytes() == before
 
+    # Checkpoint id parsing: ids are sequential v0, v1, ... — chatter
+    # around the id must never become the id. "Created v12 in 300ms"
+    # used to yield cid "300ms" (last token), so the job ran on a
+    # safety net that did not exist and the restore was doomed.
+    assert agent.parse_checkpoint_id("v12\n") == "v12"
+    assert agent.parse_checkpoint_id("Created v12 in 300ms\n") == "v12"
+    assert agent.parse_checkpoint_id('{"id": "v3", "ok": true}') == "v3"
+    assert agent.parse_checkpoint_id("Checkpoint created successfully.") is None
+    assert agent.parse_checkpoint_id("") is None
+    assert agent.parse_checkpoint_id(None) is None
+    # Success exit but no verifiable id = no checkpoint = job aborted,
+    # site untouched. And restore refuses a garbage id without ever
+    # calling sprite-env with it.
+    calls = []
+    agent.on_sprite = lambda: True
+    agent.subprocess.run = lambda *a, **k: calls.append(a) or type(
+        "P", (), {"returncode": 0,
+                  "stdout": "Checkpoint created successfully.",
+                  "stderr": ""})()
+    try:
+        aborted = agent.do_job("break-site", agent.job_break_site)
+        assert agent.restore("successfully.") is False
+        assert agent.restore("300ms") is False
+    finally:
+        agent.on_sprite, agent.subprocess.run = real_on_sprite, real_run
+    assert aborted["aborted"] is True and aborted["checkpoint"] is None, aborted
+    assert (agent.SITE / "index.html").read_bytes() == before
+    # Create (+ gateway lookup for the abort verdict) shelled out;
+    # the garbage-id restores never did.
+    assert not any("restore" in str(c) for c in calls), calls
+
     # Crash mid-mutation: a job that wrecks the site and then raises must
     # still be rewound — a crash is a failed check, not an escape hatch.
     def crash_midway():

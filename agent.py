@@ -17,6 +17,7 @@ Design rules (learned from last year's winners):
 """
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -183,6 +184,20 @@ def on_sprite():
     return shutil.which("sprite-env") is not None
 
 
+def parse_checkpoint_id(stdout):
+    """Checkpoint ids are sequential v0, v1, v2, ... (Fly docs). The
+    create command's exact chatter is not ours to guess: taking the
+    last whitespace token turned "Created v12 in 300ms" into the id
+    "300ms" and "Checkpoint created successfully." into
+    "successfully." — a safety net that exists only in the ledger,
+    with the risky job run anyway and the restore doomed. Only a
+    real v<N> token counts (the highest: ids are sequential, so the
+    one just created is the newest mentioned); no such token means
+    no verified checkpoint, and the job must not run."""
+    versions = [int(n) for n in re.findall(r"\bv(\d+)\b", stdout or "")]
+    return f"v{max(versions)}" if versions else None
+
+
 def checkpoint(comment):
     """Snapshot before a risky job. Real Sprite checkpoint when available,
     local directory snapshot for development off-Sprite (labelled as such).
@@ -200,10 +215,11 @@ def checkpoint(comment):
             log("checkpoint_failed", mode="sprite", comment=comment,
                 error=str(exc))
             return None
-        cid = (proc.stdout or "").strip().split()[-1] if proc.stdout.strip() else ""
+        cid = parse_checkpoint_id(proc.stdout)
         if proc.returncode != 0 or not cid:
             log("checkpoint_failed", mode="sprite", comment=comment,
                 rc=proc.returncode,
+                stdout=(proc.stdout or "").strip()[-300:],
                 stderr=(proc.stderr or "").strip()[-300:])
             return None
         log("checkpoint", id=cid, mode="sprite", comment=comment,
@@ -235,6 +251,13 @@ def restore(cid):
     Never raises: a failed restore is a result the caller must report,
     not an exception that kills the agent with a broken site."""
     if on_sprite() and not cid.startswith("local-"):
+        if not re.fullmatch(r"v\d+|auto-[A-Za-z0-9_-]+", cid or ""):
+            # Never hand sprite-env an id checkpoint() did not verify:
+            # a garbage id fails there anyway, but only after the
+            # ledger claimed a rewind was requested to it.
+            log("restore_failed", id=cid, mode="sprite",
+                reason="bad checkpoint id")
+            return False
         log("restore_requested", id=cid, mode="sprite")
         try:
             proc = subprocess.run(
