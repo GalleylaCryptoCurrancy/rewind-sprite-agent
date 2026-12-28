@@ -226,11 +226,42 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def env_port():
+    """PORT from the environment, or 8080. A typo'd/out-of-range
+    PORT used to crash the process before it served anything — a
+    dead demo over a config typo. The Sprite assigns a valid port;
+    anything else falls back instead of dying."""
+    try:
+        port = int(os.environ.get("PORT", "8080"))
+    except ValueError:
+        return 8080
+    return port if 1 <= port <= 65535 else 8080
+
+
+def env_poll_seconds():
+    """Poll interval from the environment, or 60. Invalid or
+    non-positive values fall back: 0/negative made the loop spin
+    with no wait at all, hammering the GitHub connector."""
+    try:
+        interval = int(os.environ.get("REWIND_POLL_SECONDS", "60"))
+    except ValueError:
+        return 60
+    return interval if interval >= 1 else 60
+
+
 def poll_loop(repo, interval, stop=None, poll=None):
     """Autonomous intake: keep polling GitHub issues for `rewind: <job>`
     orders while the dashboard serves. A failed pass never kills the
     agent — it logs and waits for the next tick. Dedup lives on GitHub
     (verdict comments), so a Sprite restore cannot cause a re-run."""
+    # A non-positive/non-finite interval is not a wait: Event.wait
+    # returns immediately and the loop busy-spins against GitHub.
+    try:
+        interval = float(interval)
+    except (TypeError, ValueError):
+        interval = 60.0
+    if not math.isfinite(interval) or interval <= 0:
+        interval = 60.0
     poll = poll or agent.poll_issues
     while stop is None or not stop.is_set():
         try:
@@ -244,10 +275,10 @@ def poll_loop(repo, interval, stop=None, poll=None):
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "8080"))
+    port = env_port()
     repo = os.environ.get("REWIND_REPO")
     if repo:
-        interval = int(os.environ.get("REWIND_POLL_SECONDS", "60"))
+        interval = env_poll_seconds()
         threading.Thread(target=poll_loop, args=(repo, interval),
                          daemon=True).start()
         print(f"Polling {repo} every {interval}s for rewind orders")

@@ -786,6 +786,36 @@ def run():
     assert _results.count(None) == 1, _results
     del _os.environ["REWIND_DEMO_COOLDOWN_SECONDS"]
     server._last_demo_job = None
+    # A typo'd PORT / poll interval must not kill or spin the agent:
+    # invalid PORT crashed before serving, and a 0/negative poll
+    # interval busy-looped against the GitHub connector with no
+    # wait at all. Both fall back to sane defaults; valid values
+    # pass through untouched.
+    for raw, want in (("8080", 8080), ("3000", 3000), ("abc", 8080),
+                      ("0", 8080), ("-1", 8080), ("65536", 8080),
+                      ("80.5", 8080)):
+        _os.environ["PORT"] = raw
+        assert server.env_port() == want, (raw, server.env_port())
+    del _os.environ["PORT"]
+    assert server.env_port() == 8080
+    for raw, want in (("60", 60), ("5", 5), ("abc", 60),
+                      ("0", 60), ("-30", 60)):
+        _os.environ["REWIND_POLL_SECONDS"] = raw
+        assert server.env_poll_seconds() == want, \
+            (raw, server.env_poll_seconds())
+    del _os.environ["REWIND_POLL_SECONDS"]
+    assert server.env_poll_seconds() == 60
+    # poll_loop itself also refuses a non-positive interval from
+    # any caller: with a stop event set after the first pass, a
+    # sanitized 60s wait is interrupted by the stop, not spun.
+    _stop = _threading.Event()
+    _calls = []
+    _threading.Timer(0.2, _stop.set).start()
+    server.poll_loop("owner/repo", 0, stop=_stop,
+                     poll=lambda repo: _calls.append(repo))
+    # Sanitized to a real wait: one pass, then the stop interrupts.
+    # Unsanitized, 0.2s of busy-spin is thousands of GitHub calls.
+    assert _calls == ["owner/repo"], len(_calls)
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 
