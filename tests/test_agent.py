@@ -730,6 +730,23 @@ def run():
     assert server.demo_cooldown_retry(now=1030.0) is None
     del _os.environ["REWIND_DEMO_COOLDOWN_SECONDS"]
     server._last_demo_job = None
+    # Shared demo links arrive with tracking parameters attached:
+    # routing on the raw request target 404'd `/?utm_source=x`,
+    # `/site?ref=judge` and `/stats.json?x=1` — the exact links
+    # judges click. The query comes off; the path still matches
+    # exactly, so an unknown route stays a 404 with or without one.
+    for raw, want in (("/", 200), ("/?utm_source=x", 200),
+                      ("/site?ref=judge", 200),
+                      ("/stats.json?x=1", 200),
+                      ("/nope?x=1", 404), ("/job/break-site", 404)):
+        handler = server.Handler.__new__(server.Handler)
+        handler.path = raw
+        sent = []
+        handler._send = lambda body, ctype="text/html", code=200: \
+            sent.append(code)
+        handler.do_GET()
+        assert sent == [want], (raw, sent)
+    assert server.route_path("/job/break-site?ref=x") == "/job/break-site"
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

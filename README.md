@@ -87,7 +87,9 @@ checks fail, it rewinds, the page is back). The buttons are public on
 purpose, so they carry a brake: one demo job per 30 seconds
 (`REWIND_DEMO_COOLDOWN_SECONDS`, 0 disables locally) — a spam loop gets
 HTTP 429 instead of churning checkpoints and flooding the ledger, and
-refused attempts never extend the window.
+refused attempts never extend the window. Routing ignores the query
+string, so a shared demo link with tracking parameters
+(`/?utm_source=x`) still lands on the dashboard instead of a 404.
 
 ## Run it
 

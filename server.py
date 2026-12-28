@@ -127,6 +127,16 @@ def render_dashboard(s):
         health_class="ok" if s["healthy"] else "bad", rows=rows)
 
 
+def route_path(raw):
+    """The path a request routes on, query stripped. Demo links get
+    shared with tracking parameters attached (`/?utm_source=x`,
+    `/site?ref=judge`) — matching the raw request target turned
+    every such link into a 404, including the one judges click.
+    Only the query/fragment come off; the path itself is matched
+    exactly, never decoded or normalized into a different route."""
+    return (raw or "/").split("?", 1)[0].split("#", 1)[0] or "/"
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, body, ctype="text/html; charset=utf-8", code=200):
         data = body.encode() if isinstance(body, str) else body
@@ -137,7 +147,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path == "/site":
+        path = route_path(self.path)
+        if path == "/site":
             index = agent.SITE / "index.html"
             try:
                 # Never open a non-regular file: a FIFO here would
@@ -156,16 +167,17 @@ class Handler(BaseHTTPRequestHandler):
                 body = None
             self._send(body if body is not None else b"gone",
                        code=200 if body is not None else 500)
-        elif self.path == "/stats.json":
+        elif path == "/stats.json":
             self._send(json.dumps(agent.stats()), "application/json")
-        elif self.path in ("/", "/index.html"):
+        elif path in ("/", "/index.html"):
             self._send(render_dashboard(agent.stats()))
         else:
             self._send("not found", code=404)
 
     def do_POST(self):
-        if self.path.startswith("/job/"):
-            name = self.path.split("/", 2)[2]
+        path = route_path(self.path)
+        if path.startswith("/job/"):
+            name = path.split("/", 2)[2]
             if name in agent.JOBS:
                 retry = demo_cooldown_retry()
                 if retry is not None:
