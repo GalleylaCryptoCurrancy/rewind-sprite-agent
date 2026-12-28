@@ -816,6 +816,43 @@ def run():
     # Sanitized to a real wait: one pass, then the stop interrupts.
     # Unsanitized, 0.2s of busy-spin is thousands of GitHub calls.
     assert _calls == ["owner/repo"], len(_calls)
+    # A gateway response must be read with a bound: an unbounded
+    # resp.read() lets a broken/hostile gateway stream until the
+    # Sprite OOMs, killing agent + dashboard on one poll. An
+    # oversized page is unreadable (None = unverified, no job on a
+    # guess); a normal page still parses.
+    _real_gw = agent.github_gateway
+    _real_urlopen = agent.urllib.request.urlopen
+    _read_sizes = []
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, n=-1):
+            _read_sizes.append(n)
+            return self._payload if n < 0 else self._payload[:n]
+
+    try:
+        agent.github_gateway = lambda: "https://gw.example"
+        _huge = b'["' + b"x" * (agent.MAX_GITHUB_BYTES + 10) + b'"]'
+        agent.urllib.request.urlopen = (
+            lambda req, timeout=None: _FakeResp(_huge))
+        assert agent.github_get_json("/repos/o/r/issues") is None
+        assert _read_sizes == [agent.MAX_GITHUB_BYTES + 1], _read_sizes
+        agent.urllib.request.urlopen = (
+            lambda req, timeout=None: _FakeResp(b'[{"number": 1}]'))
+        assert agent.github_get_json("/repos/o/r/issues") == \
+            [{"number": 1}]
+    finally:
+        agent.github_gateway = _real_gw
+        agent.urllib.request.urlopen = _real_urlopen
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

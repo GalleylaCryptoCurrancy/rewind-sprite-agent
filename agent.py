@@ -35,6 +35,10 @@ PENDING = ROOT / "pending.json"
 SNAPSHOTS = ROOT / "snapshots"
 REQUIRED_MARKER = "REWIND-OK"
 MAX_INDEX_BYTES = 1_000_000
+# One GitHub list page (100 comments of max-size bodies) fits well
+# under this; anything bigger is not a page we can trust ourselves
+# to hold. See github_get_json.
+MAX_GITHUB_BYTES = 16 * 1024 * 1024
 BANNED = ("TODO-BROKEN", "lorem ipsum dolor sit amet, consectetur")
 
 
@@ -689,7 +693,20 @@ def github_get_json(path):
         headers={"Accept": "application/vnd.github+json"})
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode())
+            # Bounded read: resp.read() with no limit lets a broken
+            # or hostile gateway stream until the Sprite OOMs —
+            # the agent, its poll loop, and the dashboard all die
+            # on one response. One byte past the cap proves the
+            # body is oversized without holding all of it; an
+            # oversized page is unreadable, so it returns None
+            # (unverified) and no job runs on a guess, exactly
+            # like a failed page in github_get_paged.
+            raw = resp.read(MAX_GITHUB_BYTES + 1)
+            if len(raw) > MAX_GITHUB_BYTES:
+                log("github_get_oversized", path=path,
+                    limit=MAX_GITHUB_BYTES)
+                return None
+            return json.loads(raw.decode())
     except Exception as exc:
         log("github_get_failed", path=path, error=str(exc))
         return None
