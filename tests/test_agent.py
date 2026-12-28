@@ -649,6 +649,26 @@ def run():
     assert agent.REQUIRED_MARKER in victim.read_text()
     assert agent.read_pending("o/r", 7005)["job"] == "break-site"
     agent.clear_pending("o/r", 7005)
+    # Dashboard face: honest mode badge (local snapshots are never
+    # dressed up as whole-disk Sprite checkpoints), human ledger
+    # detail, and untrusted ledger values escaped, never raw HTML.
+    page = server.render_dashboard({
+        "checkpoints": 1, "jobs_kept": 1, "rollbacks": 1,
+        "last_rewind_seconds": 0.5, "healthy": True, "on_sprite": False,
+        "entries": [{"ts": "2026-12-28T00:00:00+00:00",
+                     "event": "job_rewound", "name": "<script>x</script>",
+                     "checkpoint": "local-1", "restored": True,
+                     "failures": ["<b>broken</b>"], "secret_field": "nope"}]})
+    assert "Local dev" in page and "local-dev" in page
+    assert "Running on a Sprite" not in page
+    assert "<script>x</script>" not in page and "&lt;script&gt;" in page
+    assert "<b>broken</b>" not in page and "nope" not in page
+    assert "checkpoint=local-1" in page and "Deterministic gate" in page
+    sprite_page = server.render_dashboard({
+        "checkpoints": 0, "jobs_kept": 0, "rollbacks": 0,
+        "last_rewind_seconds": None, "healthy": True, "on_sprite": True,
+        "entries": []})
+    assert "Running on a Sprite" in sprite_page
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

@@ -23,11 +23,23 @@ padding:.8rem 1.4rem;border-radius:10px;border:0;cursor:pointer;margin-right:.6r
 table{{width:100%;border-collapse:collapse;margin-top:1rem;font-size:.85rem}}
 td,th{{border-bottom:1px solid #2b3766;padding:.35rem;text-align:left}}
 .ok{{color:#46d68c}} .bad{{color:#ff7a7e}}
+.mode{{display:inline-block;border:1px solid #2b3766;border-radius:999px;
+padding:.3rem .9rem;background:#161d38}}
+.steps{{display:flex;gap:1rem;flex-wrap:wrap;list-style:none;padding:0}}
+.steps li{{flex:1 1 180px;background:#111830;border:1px solid #2b3766;
+border-radius:12px;padding:.8rem 1rem}}
 </style></head><body>
 <h1>⏪ Rewind</h1>
 <p>My agent takes risky jobs on its own Sprite. It checkpoints itself first;
 if the result fails deterministic checks, it rewinds the whole machine.
 Judgment is code, not vibes.</p>
+<p class="mode">{mode}</p>
+<ol class="steps">
+<li><b>1. Checkpoint</b> — snapshot the whole disk before the job</li>
+<li><b>2. Risky job</b> — ordered by a GitHub issue, or the buttons below</li>
+<li><b>3. Deterministic gate</b> — plain code checks, never an LLM opinion</li>
+<li><b>4. Keep or rewind</b> — proof goes back on the issue either way</li>
+</ol>
 <div class="nums">
 <div class="num"><b>{checkpoints}</b>checkpoints</div>
 <div class="num"><b>{jobs_kept}</b>jobs kept</div>
@@ -45,6 +57,44 @@ Judgment is code, not vibes.</p>
 <h2>Checkpoint ledger</h2>
 <table><tr><th>time (UTC)</th><th>event</th><th>detail</th></tr>{rows}</table>
 </body></html>"""
+
+
+def _detail(entry):
+    """Human ledger detail from known fields only. Ledger values are
+    untrusted (torn/hand-edited lines), so render_dashboard escapes
+    everything this returns; unknown fields never reach the page."""
+    parts = []
+    for key in ("name", "job", "checkpoint", "id", "repo", "issue",
+                "restored", "healthy_after", "seconds", "error"):
+        if key in entry:
+            parts.append(f"{key}={entry[key]}")
+    failures = entry.get("failures") or entry.get("failures_after")
+    if isinstance(failures, list) and failures:
+        parts.append("failures: " + "; ".join(str(f) for f in failures))
+    return " · ".join(parts)
+
+
+def render_dashboard(s):
+    rows = "".join(
+        f"<tr><td>{html.escape(e['ts'])}</td>"
+        f"<td>{html.escape(e['event'])}</td>"
+        f"<td>{html.escape(_detail(e))}</td></tr>"
+        for e in reversed(s["entries"]))
+    # Honest mode badge: off-Sprite checkpoints are local snapshots,
+    # and the page must never claim whole-disk Sprite checkpoints
+    # it did not take.
+    mode = ("🛰 Running on a Sprite — whole-disk checkpoints"
+            if s["on_sprite"] else
+            "🧪 Local dev — checkpoints are local snapshots (local-dev); "
+            "on a Sprite they are whole-disk checkpoints")
+    return PAGE.format(
+        mode=html.escape(mode),
+        checkpoints=s["checkpoints"], jobs_kept=s["jobs_kept"],
+        rollbacks=s["rollbacks"],
+        last_rewind=("—" if s["last_rewind_seconds"] is None
+                     else html.escape(str(s["last_rewind_seconds"]))),
+        health="ALIVE" if s["healthy"] else "BROKEN",
+        health_class="ok" if s["healthy"] else "bad", rows=rows)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -79,18 +129,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/stats.json":
             self._send(json.dumps(agent.stats()), "application/json")
         elif self.path in ("/", "/index.html"):
-            s = agent.stats()
-            rows = "".join(
-                f"<tr><td>{html.escape(e['ts'])}</td><td>{html.escape(e['event'])}</td>"
-                f"<td>{html.escape(json.dumps({k: v for k, v in e.items() if k not in ('ts', 'event')}))}</td></tr>"
-                for e in reversed(s["entries"]))
-            self._send(PAGE.format(
-                checkpoints=s["checkpoints"], jobs_kept=s["jobs_kept"],
-                rollbacks=s["rollbacks"],
-                last_rewind=("—" if s["last_rewind_seconds"] is None
-                             else html.escape(str(s["last_rewind_seconds"]))),
-                health="ALIVE" if s["healthy"] else "BROKEN",
-                health_class="ok" if s["healthy"] else "bad", rows=rows))
+            self._send(render_dashboard(agent.stats()))
         else:
             self._send("not found", code=404)
 

@@ -71,10 +71,13 @@ checks fail.
    file sharing the inode — something no restore can undo — so the
    gate, the checkpoint and the state files all refuse `nlink != 1`.
 
-The dashboard shows live numbers — checkpoints taken, jobs kept, rollbacks —
-and the full ledger. Two buttons demo the whole idea: *Safe edit* (kept) and
-*Break my site* (the agent wrecks its own page, checks fail, it rewinds, the
-page is back).
+The dashboard shows live numbers — checkpoints taken, jobs kept, rollbacks,
+last rewind time, site health — the four-step loop, and the ledger in plain
+words. An honest mode badge says where it is running: on a Sprite the
+checkpoints are whole-disk; in local dev they are local snapshots, labelled
+`local-dev`, never dressed up as the real thing. Two buttons demo the whole
+idea: *Safe edit* (kept) and *Break my site* (the agent wrecks its own page,
+checks fail, it rewinds, the page is back).
 
 ## Run it
 
