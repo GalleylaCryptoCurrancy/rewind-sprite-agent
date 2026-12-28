@@ -888,6 +888,30 @@ def run():
     finally:
         _srv.shutdown()
         server.Handler.timeout = _real_timeout
+    # One giant ledger line must not become a giant dashboard: a
+    # planted/torn entry with a multi-MB error field was parsed,
+    # kept in entries[-30:], and re-rendered into the dashboard
+    # and /stats.json on every request (10 MB page, forever).
+    # Oversized lines are skipped like torn ones; the normal
+    # entries around them still count.
+    import json as _json
+    _real_ledger_bytes = agent.LEDGER.read_bytes()
+    _before = agent.stats()
+    _giant = _json.dumps({
+        "ts": "2026-12-28T00:00:00+00:00", "event": "job_failed_checks",
+        "error": "x" * 2_000_000})
+    with agent.LEDGER.open("a") as _fh:
+        _fh.write(_giant + "\n")
+    try:
+        _after = agent.stats()
+        assert _after["checkpoints"] == _before["checkpoints"]
+        assert _after["rollbacks"] == _before["rollbacks"]
+        assert all(len(_json.dumps(e)) <= agent.MAX_LEDGER_LINE_CHARS
+                   for e in _after["entries"])
+        assert len(server.render_dashboard(_after)) < 200_000
+        assert len(_json.dumps(_after)) < 200_000
+    finally:
+        agent.LEDGER.write_bytes(_real_ledger_bytes)
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

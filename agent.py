@@ -40,6 +40,10 @@ MAX_INDEX_BYTES = 1_000_000
 # to hold. See github_get_json.
 MAX_GITHUB_BYTES = 16 * 1024 * 1024
 BANNED = ("TODO-BROKEN", "lorem ipsum dolor sit amet, consectetur")
+# A legit ledger line is a few hundred bytes (longest: a failures
+# list). Anything past this is torn/planted, not proof — see
+# read_ledger.
+MAX_LEDGER_LINE_CHARS = 65536
 
 
 def now():
@@ -119,6 +123,15 @@ def read_ledger():
     for line in text.splitlines():
         line = line.strip()
         if not line:
+            continue
+        if len(line) > MAX_LEDGER_LINE_CHARS:
+            # One giant line (torn append, planted entry with a
+            # multi-MB error/failures field) was parsed, kept in
+            # entries[-30:], and re-rendered into the dashboard
+            # and /stats.json on every request — a 10 MB page from
+            # one line, forever. Oversized is not a ledger entry
+            # anyone wrote on purpose; skip it like a torn line.
+            # Normal entries around it still count.
             continue
         try:
             entry = json.loads(line)
