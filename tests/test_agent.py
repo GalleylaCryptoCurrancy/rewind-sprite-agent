@@ -853,6 +853,41 @@ def run():
     finally:
         agent.github_gateway = _real_gw
         agent.urllib.request.urlopen = _real_urlopen
+    # A half-open connection must not pin a dashboard thread
+    # forever: with no socket timeout, clients that send half a
+    # request and stop held their threads indefinitely (slow-loris
+    # on a public demo URL). The handler timeout closes them;
+    # a normal request still answers.
+    import socket as _socket
+    from http.server import ThreadingHTTPServer as _THS2
+    assert server.Handler.timeout == 30
+    _real_timeout = server.Handler.timeout
+    server.Handler.timeout = 0.3
+    _srv = _THS2(("127.0.0.1", 0), server.Handler)
+    _port = _srv.server_address[1]
+    _threading.Thread(target=_srv.serve_forever, daemon=True).start()
+    try:
+        _slow = _socket.create_connection(("127.0.0.1", _port),
+                                          timeout=5)
+        _slow.sendall(b"GET / HTTP/1.1\r\nHost: x")
+        _slow.settimeout(5)
+        # Server gives up on the silent socket and closes it.
+        assert _slow.recv(100) == b""
+        _slow.close()
+        _ok = _socket.create_connection(("127.0.0.1", _port),
+                                        timeout=5)
+        _ok.sendall(b"GET /stats.json HTTP/1.0\r\n\r\n")
+        _resp = b""
+        while True:
+            _chunk = _ok.recv(65536)
+            if not _chunk:
+                break
+            _resp += _chunk
+        _ok.close()
+        assert b"200" in _resp.split(b"\r\n", 1)[0], _resp[:80]
+    finally:
+        _srv.shutdown()
+        server.Handler.timeout = _real_timeout
     print("PASS", {k: s[k] for k in ("checkpoints", "jobs_kept", "rollbacks",
                                      "last_rewind_seconds", "healthy")})
 

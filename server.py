@@ -149,6 +149,16 @@ def route_path(raw):
 
 
 class Handler(BaseHTTPRequestHandler):
+    # A public demo URL gets half-open connections: a client that
+    # sends half a request and then nothing pinned its handler
+    # thread forever (no socket timeout by default), so a handful
+    # of slow-loris sockets could exhaust the dashboard while the
+    # agent itself was fine. 30s of socket silence ends the
+    # connection; a long demo job is unaffected, because the
+    # timeout bounds a blocking read/write, not the idle gap
+    # while the job runs before the response is sent.
+    timeout = 30
+
     def _send(self, body, ctype="text/html; charset=utf-8", code=200,
               head_only=False):
         data = body.encode() if isinstance(body, str) else body
